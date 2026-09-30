@@ -1,7 +1,6 @@
 import { PaytableConfig, TierRow, TierKey } from "../models/PaytableConfig";
 import { WinTierName } from "../gameTiers";
 import { cashMachineMeta } from "../games/CashMachine/meta";
-import { crazy777Meta } from "../games/Crazy777/meta";
 import { fiveXRewindMeta } from "../games/FiveXRewind/meta";
 import {
   calculateWin,
@@ -129,107 +128,6 @@ const DEFAULT_CONFIGS: Record<string, PaytableConfigDTO> = {
       zeroRespinMax: 20,
     },
     specialReelTiers: null,
-    respinRange: null,
-    reelStateConfig: null,
-    wildRules: null,
-    symbolPayouts: null,
-    scatterRules: null,
-  },
-  [crazy777Meta.id]: {
-    gameId: crazy777Meta.id,
-    // Brand new game — the admin will tune the real numbers via the RTP panel (confirmed with
-    // user), so these defaults just need to be internally consistent (each table sums to 100%,
-    // targetRtpPercent matches what computeRtpPercent's joint-EV formula actually computes for
-    // them — see scratch simulation this session). Reels 1-3 win on an exact 3-of-a-kind OR a
-    // mixed-family combo (anySeven/anyBar/anyGlobal — confirmed against a reference build).
-    targetRtpPercent: 342.68,
-    targetLossPercent: null,
-    freeSpinsGranted: null,
-    tiers: [
-      { key: "loss", frequencyPercent: 90, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
-      { key: "singleBar", frequencyPercent: 2, payoutMultiplier: 15, freeSpinPayoutMultiplier: null },
-      { key: "doubleBar", frequencyPercent: 1, payoutMultiplier: 30, freeSpinPayoutMultiplier: null },
-      { key: "sevenLow", frequencyPercent: 0.5, payoutMultiplier: 40, freeSpinPayoutMultiplier: null },
-      { key: "sevenMid", frequencyPercent: 0.2, payoutMultiplier: 80, freeSpinPayoutMultiplier: null },
-      { key: "sevenHigh", frequencyPercent: 0.05, payoutMultiplier: 200, freeSpinPayoutMultiplier: null },
-      { key: "anySeven", frequencyPercent: 1, payoutMultiplier: 8, freeSpinPayoutMultiplier: null },
-      { key: "anyBar", frequencyPercent: 3, payoutMultiplier: 5, freeSpinPayoutMultiplier: null },
-      { key: "anyGlobal", frequencyPercent: 2.25, payoutMultiplier: 2, freeSpinPayoutMultiplier: null },
-    ],
-    ruleTierMap: null,
-    // Keyed off the *special* tier, not the line tier — see games/Crazy777/engine.ts.
-    celebrationMap: {
-      multiplier2x: null,
-      multiplier5x: "BIG WIN",
-      multiplier10x: "JACKPOT",
-      dollarPlus: null,
-      doubleDollarPlus: "MEGA WIN",
-      respin: null,
-      specialEmpty: null,
-    },
-    amountThresholds: null,
-    specialReelTiers: [
-      { key: "multiplier2x", frequencyPercent: 35, payoutMultiplier: 2, freeSpinPayoutMultiplier: null },
-      { key: "multiplier5x", frequencyPercent: 12, payoutMultiplier: 5, freeSpinPayoutMultiplier: null },
-      { key: "multiplier10x", frequencyPercent: 3, payoutMultiplier: 10, freeSpinPayoutMultiplier: null },
-      // payoutMultiplier here is the bet-multiplier bonus added on top of baseWin (confirmed
-      // with user: flat multiplier of bet, same style as 2x/5x/10x — not a payout guess).
-      { key: "dollarPlus", frequencyPercent: 15, payoutMultiplier: 3, freeSpinPayoutMultiplier: null },
-      { key: "doubleDollarPlus", frequencyPercent: 6, payoutMultiplier: 8, freeSpinPayoutMultiplier: null },
-      { key: "respin", frequencyPercent: 7, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
-      { key: "specialEmpty", frequencyPercent: 22, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
-    ],
-    respinRange: { min: 1, max: 5 },
-    reelStateConfig: null,
-    wildRules: null,
-    symbolPayouts: null,
-    scatterRules: null,
-  },
-  [fiveXRewindMeta.id]: {
-    gameId: fiveXRewindMeta.id,
-    // `tiers` is a flat line-tier table, one outcome rolled per spin — same pattern as every
-    // other game (loss + each named win category, each with its own admin-editable frequency
-    // AND payout). See games/FiveXRewind/engine.ts for how each tier's base (pre-coin)
-    // symbols get constructed. Frequencies found via numeric search (see scratch simulation
-    // this session) to land close to the 90% target.
-    targetRtpPercent: 90.0,
-    targetLossPercent: null,
-    freeSpinsGranted: null,
-    tiers: [
-      { key: "loss", frequencyPercent: 89.0, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
-      { key: "whiteBar", frequencyPercent: 2.0, payoutMultiplier: 1, freeSpinPayoutMultiplier: null },
-      { key: "redBar", frequencyPercent: 1.2, payoutMultiplier: 5, freeSpinPayoutMultiplier: null },
-      { key: "purpleBar", frequencyPercent: 0.8, payoutMultiplier: 6, freeSpinPayoutMultiplier: null },
-      { key: "sevenBar", frequencyPercent: 0.3, payoutMultiplier: 10, freeSpinPayoutMultiplier: null },
-      { key: "red7", frequencyPercent: 0.08, payoutMultiplier: 20, freeSpinPayoutMultiplier: null },
-      { key: "purple7", frequencyPercent: 0.15, payoutMultiplier: 15, freeSpinPayoutMultiplier: null },
-      { key: "blue7", frequencyPercent: 0.25, payoutMultiplier: 12, freeSpinPayoutMultiplier: null },
-      { key: "any3BarOnly", frequencyPercent: 3.5, payoutMultiplier: 2, freeSpinPayoutMultiplier: null },
-      { key: "any3BarWithSevenBar", frequencyPercent: 1.5, payoutMultiplier: 4, freeSpinPayoutMultiplier: null },
-      { key: "any3Sevens", frequencyPercent: 1.22, payoutMultiplier: 8, freeSpinPayoutMultiplier: null },
-    ],
-    ruleTierMap: null,
-    celebrationMap: null,
-    // Thresholds here are bet-multiplier cutoffs (not dollar amounts like Cash Machine) —
-    // see games/FiveXRewind/engine.ts's celebrationTier(). zeroRespinMin/Max are unused
-    // (Cash Machine only).
-    amountThresholds: {
-      simpleWinMax: 0,
-      bigWinMin: 15,
-      megaWinMin: 50,
-      jackpotMin: 400,
-      zeroRespinMin: 0,
-      zeroRespinMax: 0,
-    },
-    // Coin-overlay table (see the TierKey union's comment) — rolled independently for *each*
-    // of the 3 reels, deciding whether a coin replaces that reel's line symbol.
-    specialReelTiers: [
-      { key: "noCoin", frequencyPercent: 97.3662, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
-      { key: "coin2x", frequencyPercent: 1.5803, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
-      { key: "coin3x", frequencyPercent: 0.7901, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
-      { key: "coin4x", frequencyPercent: 0.2195, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
-      { key: "coin5x", frequencyPercent: 0.0439, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
-    ],
     respinRange: null,
     reelStateConfig: null,
     wildRules: null,
