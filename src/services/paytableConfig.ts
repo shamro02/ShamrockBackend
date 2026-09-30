@@ -1,6 +1,5 @@
 import { PaytableConfig, TierRow, TierKey } from "../models/PaytableConfig";
 import { WinTierName } from "../gameTiers";
-import { cashMachineMeta } from "../games/CashMachine/meta";
 import { fiveXRewindMeta } from "../games/FiveXRewind/meta";
 import {
   calculateWin,
@@ -92,103 +91,7 @@ export interface PaytableConfigDTO {
   scatterRules: { chancePercent: number; x3: number; x4: number; x5: number; freeSpinsAwarded: number } | null;
 }
 
-/**
- * Seeded so that, out of the box (before an admin ever saves a change), Cash Machine behaves
- * the same as it did under its old reel-weight-driven engine — derived via Monte Carlo
- * simulation of the previous weighted-digit concatenation logic. Reproduces the already-accepted
- * (see CashMachine/config.ts history) inflated RTP of the old system — this panel is what
- * finally gives admin a real way to bring that down if they want to.
- */
 const DEFAULT_CONFIGS: Record<string, PaytableConfigDTO> = {
-  [cashMachineMeta.id]: {
-    gameId: cashMachineMeta.id,
-    // Base tiers (loss/simple/big/mega/jackpot) still sum to ~139.52%, same as before; the
-    // extra ~31.5 points come from the new "zeroRespin" tier (3% frequency, revealed value
-    // ranges 1-20, estimated avg ~10.5x for this preview — actual payout is whatever value
-    // the respin reveals, see games/CashMachine/engine.ts).
-    targetRtpPercent: 171.02,
-    targetLossPercent: null,
-    freeSpinsGranted: null,
-    tiers: [
-      { key: "loss", frequencyPercent: 53.38, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
-      { key: "simpleWin", frequencyPercent: 40.15, payoutMultiplier: 0.68, freeSpinPayoutMultiplier: null },
-      { key: "bigWin", frequencyPercent: 3.16, payoutMultiplier: 17.96, freeSpinPayoutMultiplier: null },
-      { key: "megaWin", frequencyPercent: 0.3, payoutMultiplier: 144.16, freeSpinPayoutMultiplier: null },
-      { key: "jackpot", frequencyPercent: 0.01, payoutMultiplier: 1221.45, freeSpinPayoutMultiplier: null },
-      { key: "zeroRespin", frequencyPercent: 3.0, payoutMultiplier: 10.5, freeSpinPayoutMultiplier: null },
-    ],
-    ruleTierMap: null,
-    celebrationMap: { simpleWin: null, bigWin: "BIG WIN", megaWin: "MEGA WIN", jackpot: "JACKPOT", zeroRespin: null },
-    amountThresholds: {
-      simpleWinMax: 99,
-      bigWinMin: 100,
-      megaWinMin: 1000,
-      jackpotMin: 10000,
-      zeroRespinMin: 1,
-      zeroRespinMax: 20,
-    },
-    specialReelTiers: null,
-    respinRange: null,
-    reelStateConfig: null,
-    wildRules: null,
-    symbolPayouts: null,
-    scatterRules: null,
-  },
-  [crystalCloverMeta.id]: {
-    gameId: crystalCloverMeta.id,
-    // Outcome-first, same shape as ShamrockSpin (see games/CrystalClover/engine.ts's doc
-    // comment) — `tiers` is loss + 4 win buckets, summing to 100%, RTP = plain
-    // Σ(freq%/100 × payoutMultiplier), exactly the generic formula every other "has a loss row"
-    // game already uses (no simulation needed, unlike the old per-cell-weight model this
-    // replaced). `ruleTierMap` picks which of the 8 WIN_RULE_IDs cosmetically renders within a
-    // tier — purely decorative, doesn't affect payout. MULTIPLIER_2X is a second, independent
-    // roll (`specialReelTiers`, mirrors Crazy 777's reel 4): baseRTP × E[multiplier effect]
-    // (specialEmpty=×1, multiplier2x=×2, multiplier4x=×4, multiplier8x=×8) is the full RTP —
-    // see computeCrystalCloverRtpPercent. Frequencies/payouts below solved to land at ~90%.
-    // NOTE: computeCrystalCloverRtpPercent is now only a LOWER BOUND on the true realized RTP —
-    // since the grid can incidentally satisfy lines beyond the designated one (see
-    // games/CrystalClover/engine.ts's doc comment), every spin's *actual* payout can run a bit
-    // above this closed-form estimate. Accepted trade-off, confirmed with user, rather than
-    // building a full simulation-based estimator for this game too.
-    targetRtpPercent: 90.0,
-    targetLossPercent: null,
-    freeSpinsGranted: null,
-    tiers: [
-      { key: "loss", frequencyPercent: 45, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
-      { key: "simpleWin", frequencyPercent: 48, payoutMultiplier: 0.5284, freeSpinPayoutMultiplier: null },
-      { key: "bigWin", frequencyPercent: 5, payoutMultiplier: 3.1704, freeSpinPayoutMultiplier: null },
-      { key: "megaWin", frequencyPercent: 1.5, payoutMultiplier: 10.5681, freeSpinPayoutMultiplier: null },
-      { key: "jackpot", frequencyPercent: 0.5, payoutMultiplier: 52.8405, freeSpinPayoutMultiplier: null },
-    ],
-    ruleTierMap: {
-      SEVEN_CLOVER: "bigWin",
-      TRIPLE_BAR: "simpleWin",
-      DOUBLE_BAR: "simpleWin",
-      BAR: "simpleWin",
-      ANY_BAR: "simpleWin",
-      ONE_WILD: "simpleWin",
-      TWO_WILD: "megaWin",
-      THREE_WILD: "jackpot",
-    },
-    celebrationMap: { simpleWin: null, bigWin: "BIG WIN", megaWin: "MEGA WIN", jackpot: "JACKPOT" },
-    amountThresholds: null,
-    // MULTIPLIER_2X's independent roll (see this entry's doc comment) — sums to 100% on its
-    // own. payoutMultiplier is the ×N actually credited; MULTIPLIER_COPY_COUNT in engine.ts
-    // pairs each row 1:1 with how many MULTIPLIER_2X symbols cosmetically render.
-    specialReelTiers: [
-      { key: "specialEmpty", frequencyPercent: 95, payoutMultiplier: 1, freeSpinPayoutMultiplier: null },
-      { key: "multiplier2x", frequencyPercent: 4, payoutMultiplier: 2, freeSpinPayoutMultiplier: null },
-      { key: "multiplier4x", frequencyPercent: 0.8, payoutMultiplier: 4, freeSpinPayoutMultiplier: null },
-      { key: "multiplier8x", frequencyPercent: 0.2, payoutMultiplier: 8, freeSpinPayoutMultiplier: null },
-    ],
-    respinRange: null,
-    // Chance a reel not forced by the designated win line lands 1-symbol-center vs.
-    // 2-symbols-top+bottom (see engine.ts's buildGrid) — 50/50 out of the box.
-    reelStateConfig: { centerRowChancePercent: 50 },
-    wildRules: null,
-    symbolPayouts: null,
-    scatterRules: null,
-  },
   [fruity777Meta.id]: {
     gameId: fruity777Meta.id,
     // Brand new game — frequencies for apple..star are copied 1:1 from Buffalo 777's already-
