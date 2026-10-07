@@ -57,6 +57,7 @@ import {
   pickChiliMultiplier as vegasHitsPickChiliMultiplier,
 } from "../games/VegasHits/winCalc";
 import { lifeOfLuxuryMeta } from "../games/LifeOfLuxury/meta";
+import { theFinerThingMeta } from "../games/TheFinerThing/meta";
 import {
   REGULAR_SYMBOLS as LOL_REGULAR_SYMBOLS,
   DEFAULT_SYMBOL_PAYOUTS as LOL_DEFAULT_SYMBOL_PAYOUTS,
@@ -585,6 +586,60 @@ const DEFAULT_CONFIGS: Record<string, PaytableConfigDTO> = {
   },
   [lifeOfLuxuryMeta.id]: {
     gameId: lifeOfLuxuryMeta.id,
+    // Reel-strip weight table — 9 payout symbols + WILD, summing to 100%. COIN is NOT a row
+    // here: it's rolled as its own independent per-cell chance (scatterRules.chancePercent),
+    // separate from this table. WILD genuinely substitutes into a payline run and is confined to
+    // reels 2-4 (see games/LifeOfLuxury/config.ts's WILD_ALLOWED_REELS) — it used to be keyed
+    // "FILLER" here by mistake, which silently defeated both the reel restriction (engine.ts's
+    // drawGrid filters tiers by key !== "WILD") and the payline substitution (winCalc.ts checks
+    // symbols against WILD_SYMBOL), making the diamond a purely decorative dead weight on every
+    // reel instead of a real wild on reels 2-4 only.
+    //
+    // Every line pays the *full* bet (no 1/15th-per-line split), so even modest per-symbol
+    // weight compounds heavily once multiplied across 15 simultaneous lines. WILD at 11% (reels
+    // 2-4 only) plus these 9 weights (inversely proportional to each symbol's own x5 payout, same
+    // shape as before, just rescaled to sum to the remaining 89%) were solved together with
+    // DEFAULT_SYMBOL_PAYOUTS' rescale (see that constant's doc comment in config.ts) via
+    // computeLifeOfLuxuryRtpPercent below to land back at the same ~90% RTP target now that WILD
+    // actually substitutes, with Coin still a genuinely rare 3% independent chance (~0.9% of
+    // spins trigger free spins).
+    targetRtpPercent: 90.33,
+    targetLossPercent: null,
+    freeSpinsGranted: null,
+    tiers: [
+      { key: "AEROPLANE", frequencyPercent: 0.4, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
+      { key: "BOAT", frequencyPercent: 1.98, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
+      { key: "CAR", frequencyPercent: 3.97, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
+      { key: "RING", frequencyPercent: 9.92, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
+      { key: "MONEY", frequencyPercent: 9.92, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
+      { key: "WATCH", frequencyPercent: 13.22, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
+      { key: "GOLD_BAR", frequencyPercent: 13.22, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
+      { key: "SILVER_BAR", frequencyPercent: 16.53, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
+      { key: "BRONZE_BAR", frequencyPercent: 19.84, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
+      { key: "WILD", frequencyPercent: 11, payoutMultiplier: null, freeSpinPayoutMultiplier: null },
+    ],
+    ruleTierMap: null,
+    celebrationMap: null,
+    // Bet-multiple cutoffs matching the admin forced-outcome tool's 3 forced grids exactly — see
+    // games/LifeOfLuxury/engine.ts's DEFAULT_THRESHOLDS/FORCED_GRIDS comments.
+    amountThresholds: {
+      simpleWinMax: 0,
+      bigWinMin: 100,
+      megaWinMin: 200,
+      jackpotMin: 1000,
+      zeroRespinMin: 0,
+      zeroRespinMax: 0,
+    },
+    specialReelTiers: null,
+    respinRange: null,
+    reelStateConfig: null,
+    wildRules: null,
+    symbolPayouts: LOL_DEFAULT_SYMBOL_PAYOUTS,
+    scatterRules: LOL_DEFAULT_SCATTER_RULES,
+  },
+  [theFinerThingMeta.id]: {
+    gameId: theFinerThingMeta.id,
+    // Replica of Life of Luxury (see games/TheFinerThing/) — identical defaults, independent config.
     // Reel-strip weight table — 9 payout symbols + WILD, summing to 100%. COIN is NOT a row
     // here: it's rolled as its own independent per-cell chance (scatterRules.chancePercent),
     // separate from this table. WILD genuinely substitutes into a payline run and is confined to
@@ -1502,7 +1557,7 @@ export function computeRtpPercent(config: PaytableConfigDTO): number {
     return computeVegasHitsRtpPercent(config);
   }
 
-  if (config.gameId === lifeOfLuxuryMeta.id) {
+  if (config.gameId === lifeOfLuxuryMeta.id || config.gameId === theFinerThingMeta.id) {
     return computeLifeOfLuxuryRtpPercent(config);
   }
 

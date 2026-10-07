@@ -21,6 +21,8 @@ import vegasHitsRoutes from "../games/VegasHits/routes";
 import { vegasHitsMeta } from "../games/VegasHits/meta";
 import lifeOfLuxuryRoutes from "../games/LifeOfLuxury/routes";
 import { lifeOfLuxuryMeta } from "../games/LifeOfLuxury/meta";
+import theFinerThingRoutes from "../games/TheFinerThing/routes";
+import { theFinerThingMeta } from "../games/TheFinerThing/meta";
 import rubberDuckRoutes from "../games/RubberDuck/routes";
 import { rubberDuckMeta } from "../games/RubberDuck/meta";
 import topDollarRoutes from "../games/TopDollar/routes";
@@ -31,6 +33,8 @@ import hexaKenoRoutes from "../games/HexaKeno/routes";
 import { hexaKenoMeta } from "../games/HexaKeno/meta";
 import superKenoBallsRoutes from "../games/SuperKenoBalls/routes";
 import { superKenoBallsMeta } from "../games/SuperKenoBalls/meta";
+import fishGameRoutes from "../games/FishGame/routes";
+import { fishGameMeta } from "../games/FishGame/meta";
 
 // Add each new game's meta + router here as it's built.
 const games = [
@@ -45,11 +49,13 @@ const games = [
   { meta: mega10xPayMeta, router: mega10xPayRoutes },
   { meta: vegasHitsMeta, router: vegasHitsRoutes },
   { meta: lifeOfLuxuryMeta, router: lifeOfLuxuryRoutes },
+  { meta: theFinerThingMeta, router: theFinerThingRoutes },
   { meta: rubberDuckMeta, router: rubberDuckRoutes },
   { meta: topDollarMeta, router: topDollarRoutes },
   { meta: gemsDeluxeMeta, router: gemsDeluxeRoutes },
   { meta: hexaKenoMeta, router: hexaKenoRoutes },
   { meta: superKenoBallsMeta, router: superKenoBallsRoutes },
+  { meta: fishGameMeta, router: fishGameRoutes },
 ];
 
 const router = Router();
