@@ -10,6 +10,7 @@ import paytableRoutes from "./admin/paytable";
 import earningsRoutes from "./admin/earnings";
 import statsRoutes from "./admin/stats";
 import feedRoutes from "./admin/feed";
+import fishGameRoutes from "./admin/fishGame";
 
 const router = Router();
 
@@ -24,6 +25,7 @@ router.use("/game-settings", gameSettingsRoutes);
 router.use("/paytable", paytableRoutes);
 router.use("/earnings", earningsRoutes);
 router.use("/stats", statsRoutes);
+router.use("/fish-game", fishGameRoutes);
 router.use("/", feedRoutes);
 
 export default router;

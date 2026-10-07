@@ -33,6 +33,19 @@ import {
   triggerFreeGames as vegasHitsTriggerFreeGames,
   pickChiliMultiplier as vegasHitsPickChiliMultiplier,
 } from "../games/VegasHits/winCalc";
+import { lifeOfLuxuryMeta } from "../games/LifeOfLuxury/meta";
+import { theFinerThingMeta } from "../games/TheFinerThing/meta";
+import {
+  REGULAR_SYMBOLS as LOL_REGULAR_SYMBOLS,
+  DEFAULT_SYMBOL_PAYOUTS as LOL_DEFAULT_SYMBOL_PAYOUTS,
+  DEFAULT_SCATTER_RULES as LOL_DEFAULT_SCATTER_RULES,
+  SCATTER_TRIGGER_COUNT as LOL_SCATTER_TRIGGER_COUNT,
+  ROW_COUNT as LOL_ROW_COUNT,
+  REEL_COUNT as LOL_REEL_COUNT,
+  LINE_COUNT as LOL_LINE_COUNT,
+  WILD_SYMBOL as LOL_WILD_SYMBOL,
+  WILD_ALLOWED_REELS as LOL_WILD_ALLOWED_REELS,
+} from "../games/LifeOfLuxury/config";
 import { rubberDuckMeta } from "../games/RubberDuck/meta";
 import {
   PAYING_SYMBOLS as RD_PAYING_SYMBOLS,
@@ -619,6 +632,10 @@ export function computeRtpPercent(config: PaytableConfigDTO): number {
 
   if (config.gameId === vegasHitsMeta.id) {
     return computeVegasHitsRtpPercent(config);
+  }
+
+  if (config.gameId === lifeOfLuxuryMeta.id || config.gameId === theFinerThingMeta.id) {
+    return computeLifeOfLuxuryRtpPercent(config);
   }
 
   if (config.specialReelTiers) {
