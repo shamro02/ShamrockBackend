@@ -12,7 +12,7 @@ type WinTierName = (typeof WIN_TIERS)[number];
 const router = Router();
 
 /**
- * The Finer Thing is a fully offline, client-side test game — RNG, win math, and balance are
+ * Final Thing is a fully offline, client-side test game — RNG, win math, and balance are
  * computed entirely in the browser (see frontEnd/src/games/TheFinerThing/api.ts), nothing here
  * decides or verifies the outcome. This is a pure write-only logging sink: the client reports
  * what already happened, purely for record-keeping alongside every other game's SpinHistory, and
