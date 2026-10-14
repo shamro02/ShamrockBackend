@@ -6,6 +6,7 @@ import authRoutes from "./routes/authRoutes";
 import userRoutes from "./routes/userRoutes";
 import gameRoutes from "./routes/gameRoutes";
 import adminRoutes from "./routes/adminRoutes";
+import jackpotRoutes from "./routes/jackpotRoutes";
 
 const LAN_ORIGIN_PATTERN =
   /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|192\.168\.\d+\.\d+)(:\d+)?$/;
@@ -44,6 +45,7 @@ export function createApp(): Express {
   app.use("/api/users", userRoutes);
   app.use("/api/games", gameRoutes);
   app.use("/api/admin", adminRoutes);
+  app.use("/api/jackpot", jackpotRoutes);
 
   app.use((_req, res) => {
     res.status(404).json({ error: "Not found" });
