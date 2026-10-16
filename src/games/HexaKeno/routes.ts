@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { User } from "../../models/User";
+import { applySpinToBalance } from "../../services/spinBalance";
 import { SpinHistory } from "../../models/SpinHistory";
 import { requireAuth } from "../../middleware/requireAuth";
 import { asyncHandler } from "../../utils/asyncHandler";
@@ -91,6 +92,68 @@ router.post(
       tier: result.tier,
       balance: user.balance,
     });
+  })
+);
+
+/**
+ * The frontend now plays each Keno draw in the browser (see frontEnd/src/games/shared/keno.ts) and
+ * reports it here, the same write-only spin-log every other offline game uses: it records the draw
+ * in SpinHistory and applies it (-bet +win) to the player's stored balance, so the balance survives
+ * a refresh. Nothing here decides or verifies the outcome.
+ */
+router.post(
+  "/spin-log",
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const { betAmount, winAmount, picks, drawn, matched } = req.body ?? {};
+    if (!Number.isFinite(betAmount) || betAmount < 0) {
+      res.status(400).json({ error: "betAmount must be a non-negative number" });
+      return;
+    }
+    if (!Number.isFinite(winAmount) || winAmount < 0) {
+      res.status(400).json({ error: "winAmount must be a non-negative number" });
+      return;
+    }
+    const isNumberList = (v: unknown): v is number[] => Array.isArray(v) && v.every((n) => Number.isFinite(n));
+    if (!isNumberList(picks) || !isNumberList(drawn) || !isNumberList(matched)) {
+      res.status(400).json({ error: "picks, drawn and matched must be number arrays" });
+      return;
+    }
+
+    const serverBalance = await applySpinToBalance(req.userId!, betAmount, winAmount);
+    if (serverBalance === null) {
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
+
+    const spinDoc = await SpinHistory.create({
+      userId: req.userId,
+      gameId: hexaKenoMeta.id,
+      betAmount,
+      winAmount,
+      reelSymbols: [picks.map(String), drawn.map(String), matched.map(String)],
+      balanceAfter: serverBalance,
+      tier: null,
+      forced: false,
+      forcedOutcomeId: null,
+    });
+
+    const user = await User.findById(req.userId).select("username").lean().catch(() => null);
+    if (user) {
+      emitSpinEvent({
+        userId: String(req.userId),
+        username: user.username,
+        gameId: hexaKenoMeta.id,
+        bet: betAmount,
+        winAmount,
+        tier: null,
+        forced: false,
+        balanceAfter: serverBalance,
+        createdAt: spinDoc.createdAt.toISOString(),
+      });
+    }
+
+    res.status(201).json({ ok: true, balance: serverBalance });
   })
 );
 

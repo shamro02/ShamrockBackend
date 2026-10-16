@@ -33,6 +33,8 @@ import hexaKenoRoutes from "../games/HexaKeno/routes";
 import { hexaKenoMeta } from "../games/HexaKeno/meta";
 import superKenoBallsRoutes from "../games/SuperKenoBalls/routes";
 import { superKenoBallsMeta } from "../games/SuperKenoBalls/meta";
+import zeusVsHadesRoutes from "../games/ZeusVsHades/routes";
+import { zeusVsHadesMeta } from "../games/ZeusVsHades/meta";
 import fishGameRoutes from "../games/FishGame/routes";
 import { fishGameMeta } from "../games/FishGame/meta";
 
@@ -55,6 +57,7 @@ const games = [
   { meta: gemsDeluxeMeta, router: gemsDeluxeRoutes },
   { meta: hexaKenoMeta, router: hexaKenoRoutes },
   { meta: superKenoBallsMeta, router: superKenoBallsRoutes },
+  { meta: zeusVsHadesMeta, router: zeusVsHadesRoutes },
   { meta: fishGameMeta, router: fishGameRoutes },
 ];
 
