@@ -13,6 +13,7 @@ import feedRoutes from "./admin/feed";
 import fishGameRoutes from "./admin/fishGame";
 import jackpotRoutes from "./admin/jackpot";
 import lobbyRoutes from "./admin/lobby";
+import rtpConfigRoutes from "./admin/rtpConfig";
 
 const router = Router();
 
@@ -30,6 +31,7 @@ router.use("/stats", statsRoutes);
 router.use("/fish-game", fishGameRoutes);
 router.use("/jackpot", jackpotRoutes);
 router.use("/lobby", lobbyRoutes);
+router.use("/rtp-config", rtpConfigRoutes);
 router.use("/", feedRoutes);
 
 export default router;

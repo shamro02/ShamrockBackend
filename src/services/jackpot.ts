@@ -1,4 +1,5 @@
 import { Types } from "mongoose";
+import { creditBalance } from "./spinBalance";
 import {
   JackpotState,
   IJackpotState,
@@ -476,6 +477,10 @@ export async function claimHit(userId: string, hitId: string, gameId: string): P
     await JackpotState.updateOne({ key: JACKPOT_STATE_KEY }, { $inc: { [balanceField]: raw } });
     return fail("The hit changed while paying — retry");
   }
+
+  // The game shows the win right away; this keeps the player's stored balance (read on every page
+  // load / refresh) in step with it.
+  await creditBalance(userId, amount);
 
   if (state) state.balances[hit.tier] = round4(Math.max(0, state.balances[hit.tier] - raw));
   activeHits = activeHits.filter((h) => h.id !== hitId);

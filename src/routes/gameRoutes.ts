@@ -1,4 +1,8 @@
-import { Router } from "express";
+import { requireAuth } from "../middleware/requireAuth";
+import { asyncHandler } from "../utils/asyncHandler";
+import { ClientRtpConfig } from "../models/ClientRtpConfig";
+import { SERVER_RTP_CONFIG_GAMES } from "./admin/rtpConfig";
+import { Router, Request, Response } from "express";
 import shamrockSpinRoutes from "../games/ShamrockSpin/routes";
 import { shamrockSpinMeta } from "../games/ShamrockSpin/meta";
 import cashMachineRoutes from "../games/CashMachine/routes";
@@ -33,6 +37,8 @@ import hexaKenoRoutes from "../games/HexaKeno/routes";
 import { hexaKenoMeta } from "../games/HexaKeno/meta";
 import superKenoBallsRoutes from "../games/SuperKenoBalls/routes";
 import { superKenoBallsMeta } from "../games/SuperKenoBalls/meta";
+import zeusVsHadesRoutes from "../games/ZeusVsHades/routes";
+import { zeusVsHadesMeta } from "../games/ZeusVsHades/meta";
 import fishGameRoutes from "../games/FishGame/routes";
 import { fishGameMeta } from "../games/FishGame/meta";
 
@@ -55,6 +61,7 @@ const games = [
   { meta: gemsDeluxeMeta, router: gemsDeluxeRoutes },
   { meta: hexaKenoMeta, router: hexaKenoRoutes },
   { meta: superKenoBallsMeta, router: superKenoBallsRoutes },
+  { meta: zeusVsHadesMeta, router: zeusVsHadesRoutes },
   { meta: fishGameMeta, router: fishGameRoutes },
 ];
 
@@ -63,6 +70,24 @@ const router = Router();
 router.get("/", (_req, res) => {
   res.json({ games: games.map((g) => g.meta) });
 });
+
+/** The admin-saved RTP config for a game (set from its admin RTP page), read by the game every
+ * time it loads — before it finishes loading — so every player plays on it. { config: null }
+ * until an admin has saved one; the game then keeps its built-in default. Read-only: saving is
+ * admin-only (PUT /api/admin/rtp-config/:gameId). Registered before the per-game routers. */
+router.get(
+  "/:gameId/rtp-config",
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const { gameId } = req.params;
+    if (!SERVER_RTP_CONFIG_GAMES.has(gameId)) {
+      res.status(404).json({ error: "This game's RTP config isn't stored on the server" });
+      return;
+    }
+    const doc = await ClientRtpConfig.findOne({ gameId }).lean();
+    res.json({ config: doc?.config ?? null, updatedAt: doc?.updatedAt ?? null });
+  })
+);
 
 for (const game of games) {
   router.use(`/${game.meta.id}`, game.router);

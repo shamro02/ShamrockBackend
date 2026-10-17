@@ -1,6 +1,7 @@
 import { Router, Request, Response } from "express";
 import { SpinHistory } from "../../models/SpinHistory";
 import { User } from "../../models/User";
+import { applySpinToBalance } from "../../services/spinBalance";
 import { requireAuth } from "../../middleware/requireAuth";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { emitSpinEvent } from "../../realtime/eventBus";
@@ -10,6 +11,7 @@ const WIN_TIERS = ["BIG WIN", "MEGA WIN", "JACKPOT"] as const;
 type WinTierName = (typeof WIN_TIERS)[number];
 
 const router = Router();
+
 
 /**
  * 777 Fruity is a fully offline, client-side test game — RNG, win math, and balance are computed
@@ -50,13 +52,21 @@ router.post(
       return;
     }
 
+    // Persist the spin to the player's stored balance (-bet +win) — the server's balance is what
+    // every page load, refresh and the account page read, so it must follow every spin.
+    const serverBalance = await applySpinToBalance(req.userId!, betAmount, winAmount);
+    if (serverBalance === null) {
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
+
     const spinDoc = await SpinHistory.create({
       userId: req.userId,
       gameId: fruity777Meta.id,
       betAmount,
       winAmount,
       reelSymbols,
-      balanceAfter,
+      balanceAfter: serverBalance,
       tier: (tier ?? null) as WinTierName | null,
       forced: false,
       forcedOutcomeId: null,
@@ -74,12 +84,12 @@ router.post(
         winAmount,
         tier: (tier ?? null) as WinTierName | null,
         forced: false,
-        balanceAfter,
+        balanceAfter: serverBalance,
         createdAt: spinDoc.createdAt.toISOString(),
       });
     }
 
-    res.status(201).json({ ok: true });
+    res.status(201).json({ ok: true, balance: serverBalance });
   })
 );
 
