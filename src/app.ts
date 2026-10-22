@@ -10,6 +10,7 @@ import jackpotRoutes from "./routes/jackpotRoutes";
 import lobbyRoutes from "./routes/lobbyRoutes";
 import siteRoutes from "./routes/siteRoutes";
 import { maintenanceGate } from "./middleware/maintenanceGate";
+import { geoBlockGate } from "./middleware/geoBlockGate";
 import { asyncHandler } from "./utils/asyncHandler";
 
 const LAN_ORIGIN_PATTERN =
@@ -17,6 +18,8 @@ const LAN_ORIGIN_PATTERN =
 
 export function createApp(): Express {
   const app = express();
+  // real visitor IP behind a reverse proxy (needed by the country block) — see env.trustProxy
+  app.set("trust proxy", env.trustProxy);
 
   app.use(helmet());
   app.use(
@@ -42,19 +45,32 @@ export function createApp(): Express {
     })
   );
   app.use(express.json());
+  // Keep every API response out of search engines / caches of crawlers (the frontend also has a
+  // noindex robots meta tag and robots.txt).
+  app.use((_req, res, next) => {
+    res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive, nosnippet, noimageindex");
+    next();
+  });
+  // Crawlers asking the API host itself: disallow everything.
+  app.get("/robots.txt", (_req, res) => {
+    res.type("text/plain").send("User-agent: *\nDisallow: /\n");
+  });
 
   app.get("/health", (_req, res) => res.json({ status: "ok" }));
 
   // Maintenance mode (admin dashboard): player routes are refused while it's on — see
   // middleware/maintenanceGate. Login, site status and the admin API stay reachable.
+  // Country block (admin dashboard): same player routes, refused for blocked countries — see
+  // middleware/geoBlockGate.
   const gate = asyncHandler(maintenanceGate);
+  const geo = asyncHandler(geoBlockGate);
   app.use("/api/site", siteRoutes);
   app.use("/api/auth", authRoutes);
-  app.use("/api/users", gate, userRoutes);
-  app.use("/api/games", gate, gameRoutes);
+  app.use("/api/users", geo, gate, userRoutes);
+  app.use("/api/games", geo, gate, gameRoutes);
   app.use("/api/admin", adminRoutes);
-  app.use("/api/jackpot", gate, jackpotRoutes);
-  app.use("/api/lobby", gate, lobbyRoutes);
+  app.use("/api/jackpot", geo, gate, jackpotRoutes);
+  app.use("/api/lobby", geo, gate, lobbyRoutes);
 
   app.use((_req, res) => {
     res.status(404).json({ error: "Not found" });

@@ -1,11 +1,13 @@
 import { Request, Response } from "express";
 import { getMaintenance, setMaintenance } from "../services/maintenance";
+import { isGeoBlocked } from "../services/geoBlock";
 
-/** Public — the frontend checks this to decide whether to show the maintenance page. */
-export async function getSiteStatus(_req: Request, res: Response): Promise<void> {
-  const state = await getMaintenance();
+/** Public — the frontend checks this to decide whether to show the maintenance page, or the
+ * "not available in your region" page (country block — for THIS visitor's IP). */
+export async function getSiteStatus(req: Request, res: Response): Promise<void> {
+  const [state, geoBlocked] = await Promise.all([getMaintenance(), isGeoBlocked(req)]);
   res.set("Cache-Control", "no-store");
-  res.json({ maintenance: state.enabled, message: state.message, updatedAt: state.updatedAt });
+  res.json({ maintenance: state.enabled, message: state.message, updatedAt: state.updatedAt, geoBlocked });
 }
 
 /** Admin — current maintenance state. */
