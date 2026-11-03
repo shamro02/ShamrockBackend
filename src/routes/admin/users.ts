@@ -10,7 +10,7 @@ import {
   disableUser,
   deleteUser,
   purgeUser,
-  setUserBalance,
+  adjustUserBalance,
 } from "../../controllers/admin/usersController";
 
 const router = Router();
@@ -24,6 +24,6 @@ router.post("/:id/reset-password", asyncHandler(resetPassword));
 router.patch("/:id/disable", asyncHandler(disableUser));
 router.patch("/:id/delete", asyncHandler(deleteUser));
 router.delete("/:id/purge", asyncHandler(purgeUser));
-router.patch("/:id/balance", asyncHandler(setUserBalance));
+router.post("/:id/balance-adjustments", asyncHandler(adjustUserBalance));
 
 export default router;
