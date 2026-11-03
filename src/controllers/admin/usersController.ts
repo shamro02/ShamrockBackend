@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { Types } from "mongoose";
 import bcrypt from "bcryptjs";
 import { User } from "../../models/User";
 import { BalanceAdjustment } from "../../models/BalanceAdjustment";
@@ -67,6 +68,21 @@ export async function createUser(req: Request, res: Response): Promise<void> {
     balance,
     role: "user",
   });
+
+  if (balance > 0) {
+    const admin = await User.findById(req.userId).select("username").lean();
+    // Not fatal: failing here would lose the one-time credentials in the response below.
+    await BalanceAdjustment.create({
+      userId: user._id,
+      previousBalance: 0,
+      newBalance: balance,
+      delta: balance,
+      createdBy: req.userId,
+      type: "starting_balance",
+      username,
+      createdByUsername: admin?.username ?? null,
+    }).catch((err) => console.error("Could not record starting balance", err));
+  }
 
   res.status(201).json({
     user: withPlainPassword({ ...user.toObject(), passwordHash: undefined }),
@@ -186,7 +202,9 @@ export async function purgeUser(req: Request, res: Response): Promise<void> {
 
   await Promise.all([
     SpinHistory.deleteMany({ userId: id }),
-    BalanceAdjustment.deleteMany({ userId: id }),
+    // Balance records outlive the account: the report still needs to show this money moved. Rows
+    // saved before names were stored get the player's name now, while it's still known.
+    BalanceAdjustment.updateMany({ userId: id, username: null }, { $set: { username: user.username } }),
     ForcedOutcome.deleteMany({ userId: id }),
     User.findByIdAndDelete(id),
   ]);
@@ -194,40 +212,77 @@ export async function purgeUser(req: Request, res: Response): Promise<void> {
   res.status(204).send();
 }
 
-export async function setUserBalance(req: Request, res: Response): Promise<void> {
-  const { id } = req.params;
-  const balance = Number(req.body?.balance);
+const roundCents = (n: number) => Math.round(n * 100) / 100;
 
-  if (!Number.isFinite(balance) || balance < 0) {
-    res.status(400).json({ error: "balance must be a non-negative number" });
+/**
+ * Adds to or removes from a player's balance as one atomic update, so it can't overwrite a spin
+ * being applied at the same moment (see services/spinBalance.ts). A removal can't take the balance
+ * below zero. Every change is recorded with who made it — see balanceReportController.
+ */
+export async function adjustUserBalance(req: Request, res: Response): Promise<void> {
+  const { id } = req.params;
+  const { action } = req.body ?? {};
+  const amount = Number(req.body?.amount);
+
+  if (action !== "add" && action !== "remove") {
+    res.status(400).json({ error: 'action must be "add" or "remove"' });
     return;
   }
-
-  const user = await User.findById(id);
-  if (!user) {
+  if (!Number.isFinite(amount) || amount <= 0 || Math.abs(roundCents(amount) - amount) > 1e-9) {
+    res.status(400).json({ error: "Amount must be above 0 with at most 2 decimal places" });
+    return;
+  }
+  if (!Types.ObjectId.isValid(id)) {
     res.status(404).json({ error: "User not found" });
     return;
   }
 
-  const previousBalance = user.balance;
-  user.balance = balance;
-  await user.save();
+  const delta = action === "add" ? amount : -amount;
+  const applyDelta = (d: number) => [{ $set: { balance: { $round: [{ $add: ["$balance", d] }, 2] } } }];
+  const admin = await User.findById(req.userId).select("username").lean();
 
-  const adjustment = await BalanceAdjustment.create({
-    userId: user._id,
-    previousBalance,
-    newBalance: balance,
-    delta: Math.round((balance - previousBalance) * 100) / 100,
-    createdBy: req.userId,
-  });
+  const user = await User.findOneAndUpdate(
+    { _id: id, deletedAt: null, ...(action === "remove" ? { balance: { $gte: amount } } : {}) },
+    applyDelta(delta),
+    { new: true }
+  ).select("-passwordHash");
+
+  if (!user) {
+    const existing = await User.findOne({ _id: id, deletedAt: null }).select("balance").lean();
+    if (!existing) {
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
+    res.status(400).json({ error: `Can't remove more than the player has ($${existing.balance.toFixed(2)})` });
+    return;
+  }
+
+  const previousBalance = roundCents(user.balance - delta);
+  let adjustment;
+  try {
+    adjustment = await BalanceAdjustment.create({
+      userId: user._id,
+      previousBalance,
+      newBalance: user.balance,
+      delta,
+      createdBy: req.userId,
+      type: action === "add" ? "admin_add" : "admin_remove",
+      username: user.username,
+      createdByUsername: admin?.username ?? null,
+    });
+  } catch (err) {
+    // A balance change must never go unrecorded — undo it if the record couldn't be saved.
+    await User.findByIdAndUpdate(id, applyDelta(-delta));
+    throw err;
+  }
 
   emitBalanceEvent({
     userId: String(user._id),
     previousBalance,
-    newBalance: balance,
-    delta: adjustment.delta,
+    newBalance: user.balance,
+    delta,
     createdAt: adjustment.createdAt.toISOString(),
   });
 
-  res.json({ user: { ...user.toObject(), passwordHash: undefined } });
+  res.json({ user: user.toObject() });
 }

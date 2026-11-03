@@ -23,7 +23,9 @@ export async function getSpinHistory(req: Request, res: Response): Promise<void>
 
 export async function getBalanceHistory(req: Request, res: Response): Promise<void> {
   const limit = Math.min(parseInt(String(req.query.limit ?? "20"), 10) || 20, 100);
+  // Only these fields: the admin's name is internal and never reaches the player.
   const history = await BalanceAdjustment.find({ userId: req.userId })
+    .select("previousBalance newBalance delta createdAt")
     .sort({ createdAt: -1 })
     .limit(limit);
   res.json({ history });
@@ -48,6 +50,9 @@ export async function claimDemoCredits(req: Request, res: Response): Promise<voi
     newBalance: user.balance,
     delta: amount,
     createdBy: user._id,
+    type: "demo_credits",
+    username: user.username,
+    createdByUsername: user.username,
   });
 
   emitBalanceEvent({

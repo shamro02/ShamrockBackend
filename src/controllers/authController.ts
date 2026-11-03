@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import { IUser, User, UserRole } from "../models/User";
+import { BalanceAdjustment } from "../models/BalanceAdjustment";
 import { signToken } from "../utils/jwt";
 import { env } from "../config/env";
 import { encryptPassword } from "../utils/passwordVault";
@@ -59,6 +60,20 @@ export async function register(req: Request, res: Response): Promise<void> {
     balance: env.startingBalance,
     role: env.adminEmails.includes(normalizedEmail) ? "admin" : "user",
   });
+
+  if (user.balance > 0) {
+    // Not fatal: the account already exists, so failing here would strand the sign-up.
+    await BalanceAdjustment.create({
+      userId: user._id,
+      previousBalance: 0,
+      newBalance: user.balance,
+      delta: user.balance,
+      createdBy: user._id,
+      type: "starting_balance",
+      username: user.username,
+      createdByUsername: user.username,
+    }).catch((err) => console.error("Could not record starting balance", err));
+  }
 
   const token = signToken({ userId: String(user._id) });
   res.status(201).json({ token, user: publicUser(user) });

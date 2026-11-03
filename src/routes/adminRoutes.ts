@@ -4,6 +4,7 @@ import { requireAdmin } from "../middleware/requireAdmin";
 import { asyncHandler } from "../utils/asyncHandler";
 import { streamEvents } from "../controllers/admin/feedController";
 import usersRoutes from "./admin/users";
+import balanceReportRoutes from "./admin/balanceReport";
 import forcedOutcomesRoutes from "./admin/forcedOutcomes";
 import gameSettingsRoutes from "./admin/gameSettings";
 import paytableRoutes from "./admin/paytable";
@@ -25,6 +26,7 @@ router.get("/events", asyncHandler(streamEvents));
 
 router.use(requireAuth, asyncHandler(requireAdmin));
 router.use("/users", usersRoutes);
+router.use("/balance-report", balanceReportRoutes);
 router.use("/forced-outcomes", forcedOutcomesRoutes);
 router.use("/game-settings", gameSettingsRoutes);
 router.use("/paytable", paytableRoutes);
