@@ -46,9 +46,9 @@ import {
   FREE_SPIN_WIN_MULTIPLIER as RD_FREE_SPIN_WIN_MULTIPLIER,
 } from "../games/RubberDuck/config";
 import { topDollarMeta } from "../games/TopDollar/meta";
-import { OFFER_DRAW_COUNT_WEIGHTS, MIN_BET as TD_MIN_BET } from "../games/TopDollar/config";
+import { OFFER_DRAW_COUNT_WEIGHTS } from "../games/TopDollar/config";
 import { gemsDeluxeMeta } from "../games/GemsDeluxe/meta";
-import { OFFER_DRAW_COUNT_WEIGHTS as GD_OFFER_DRAW_COUNT_WEIGHTS, MIN_BET as GD_MIN_BET } from "../games/GemsDeluxe/config";
+import { OFFER_DRAW_COUNT_WEIGHTS as GD_OFFER_DRAW_COUNT_WEIGHTS } from "../games/GemsDeluxe/config";
 
 const FREQUENCY_TOLERANCE = 0.01;
 const RTP_TOLERANCE_PERCENT = 0.5;
@@ -539,15 +539,13 @@ function computeRubberDuckRtpPercent(config: PaytableConfigDTO): number {
  * Outcome-first (same "roll the tier, then build reels to match" shape as Buffalo 777/Crazy
  * 777 — see games/TopDollar/engine.ts), so the base-line part is just the plain generic
  * formula every such game already uses: Σ(frequency% × payoutMultiplier). The bonus round's
- * contribution needs its own term because it isn't a bet-multiple: each of the 4 sequential
- * offers is an i.i.d. draw from the same pool (sum of 1-3 weighted draws from
- * `specialReelTiers` — see engine.ts's generateOffer), so E[whichever offer the player ends up
- * accepting] always equals E[a single offer] regardless of their own Take-It/Try-Again
+ * contribution needs its own term: each of the 4 sequential offers is an i.i.d. draw from the
+ * same pool (sum of 1-3 weighted draws from `specialReelTiers`), so E[whichever offer the player
+ * ends up accepting] always equals E[a single offer] regardless of their own Take-It/Try-Again
  * strategy (a fixed-horizon optional-stopping argument — stopping earlier or later can't bias
- * the expectation when every draw comes from the same distribution). That expectation is a
- * FLAT dollar amount (confirmed with user, unlike every other number in this game), so —
- * unlike every other game here — this game's realized RTP genuinely varies by bet size; this
- * function reports it at MIN_BET (the reference `targetRtpPercent` is meant to track).
+ * the expectation when every draw comes from the same distribution). Offers are an x of the bet,
+ * so RTP is the same at every bet level. Mirrors frontEnd/src/games/TopDollar/api.ts, where this
+ * game actually runs.
  */
 function computeTopDollarRtpPercent(config: PaytableConfigDTO): number {
   const lineEV = config.tiers.reduce(
@@ -565,15 +563,12 @@ function computeTopDollarRtpPercent(config: PaytableConfigDTO): number {
   const eDrawCount = drawCountTotal > 0 ? OFFER_DRAW_COUNT_WEIGHTS.reduce((sum, w) => sum + (w.weight / drawCountTotal) * w.count, 0) : 0;
   const eOffer = eDrawCount * poolMean;
 
-  const referenceBet = TD_MIN_BET;
-  const bonusRtp = referenceBet > 0 ? (bonusProb * eOffer) / referenceBet : 0;
-
-  return (lineEV + bonusRtp) * 100;
+  return (lineEV + bonusProb * eOffer) * 100;
 }
 
 /** Gems Deluxe only — a duplicate of Top Dollar under a new name/id, identical mechanics, so
  * this mirrors computeTopDollarRtpPercent above exactly (see its doc comment for the
- * derivation), just reading from GemsDeluxe's own OFFER_DRAW_COUNT_WEIGHTS/MIN_BET. */
+ * derivation), just reading from GemsDeluxe's own OFFER_DRAW_COUNT_WEIGHTS. */
 function computeGemsDeluxeRtpPercent(config: PaytableConfigDTO): number {
   const lineEV = config.tiers.reduce(
     (sum, t) => sum + (t.payoutMultiplier !== null ? (t.frequencyPercent / 100) * t.payoutMultiplier : 0),
@@ -590,10 +585,7 @@ function computeGemsDeluxeRtpPercent(config: PaytableConfigDTO): number {
   const eDrawCount = drawCountTotal > 0 ? GD_OFFER_DRAW_COUNT_WEIGHTS.reduce((sum, w) => sum + (w.weight / drawCountTotal) * w.count, 0) : 0;
   const eOffer = eDrawCount * poolMean;
 
-  const referenceBet = GD_MIN_BET;
-  const bonusRtp = referenceBet > 0 ? (bonusProb * eOffer) / referenceBet : 0;
-
-  return (lineEV + bonusRtp) * 100;
+  return (lineEV + bonusProb * eOffer) * 100;
 }
 
 export function computeRtpPercent(config: PaytableConfigDTO): number {

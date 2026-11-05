@@ -12,9 +12,9 @@ export const BAR_SYMBOLS: ReadonlySet<Symbol> = new Set(["SINGLE_BAR", "DOUBLE_B
  * independent per-reel draw weight. */
 export const DOLLAR_REEL_INDEX = 2;
 
-/** Only 4 discrete bet levels for this game (confirmed with user) — no continuous ladder like
- * every other game here. */
-export const BET_LEVELS = [10, 25, 50, 100];
+/** The discrete bet levels for this game, $0.25 to $5 (confirmed with user). Mirrors
+ * frontEnd/src/games/GemsDeluxe/api.ts, where this game actually runs. */
+export const BET_LEVELS = [0.25, 0.5, 0.75, 1, 2, 3, 4, 5];
 export const DEFAULT_BET = BET_LEVELS[0];
 export const MIN_BET = BET_LEVELS[0];
 export const MAX_BET = BET_LEVELS[BET_LEVELS.length - 1];
@@ -22,29 +22,26 @@ export const MAX_BET = BET_LEVELS[BET_LEVELS.length - 1];
 /** Static reference paytable — cosmetic/display only (rules popup); the actual credited payout
  * always comes from the live PaytableConfig's `tiers`, which starts seeded with these same
  * values but is admin-tunable afterward (see services/paytableConfig.ts). All of these are
- * multiples of bet — unlike the bonus round's note-bundle values below, which are flat dollar
- * amounts regardless of bet (confirmed with user). */
+ * multiples of bet, as are the bonus round's prize values below. */
 export interface PayoutRow {
   key: "SEVEN" | "TRIPLE_BAR" | "DOUBLE_BAR" | "SINGLE_BAR" | "ANY_BAR" | "DIAMOND_ONE" | "DIAMOND_TWO" | "DIAMOND_THREE";
   payout: number;
 }
 
 export const REFERENCE_PAYTABLE: PayoutRow[] = [
-  { key: "SEVEN", payout: 100 },
-  { key: "TRIPLE_BAR", payout: 75 },
-  { key: "DOUBLE_BAR", payout: 50 },
-  { key: "SINGLE_BAR", payout: 25 },
-  { key: "ANY_BAR", payout: 10 },
-  { key: "DIAMOND_THREE", payout: 20 },
-  { key: "DIAMOND_TWO", payout: 10 },
-  { key: "DIAMOND_ONE", payout: 4 },
+  { key: "SEVEN", payout: 50 },
+  { key: "TRIPLE_BAR", payout: 30 },
+  { key: "DOUBLE_BAR", payout: 20 },
+  { key: "SINGLE_BAR", payout: 10 },
+  { key: "ANY_BAR", payout: 5 },
+  { key: "DIAMOND_THREE", payout: 10 },
+  { key: "DIAMOND_TWO", payout: 5 },
+  { key: "DIAMOND_ONE", payout: 2 },
 ];
 
-/** The bonus round's note-bundle value pool — flat dollar amounts (never scaled by bet). The
- * $1000 bundle always sits at the same fixed board position (confirmed with user) and is the
- * rarest possible draw; the other 9 positions are cosmetic flavor only (see GemsDeluxeScene —
- * the actual offer math draws straight from this pool, not from the bundles' own displayed
- * values, which are just randomized for show each time the bonus triggers). */
+/** The bonus round's prize pool — each value is an x of the bet. 1000x is the rarest possible
+ * draw. The offer math draws straight from this pool; the player sees the resulting dollar amount
+ * when they pick a gem (see frontEnd's GemsDeluxeScene). */
 export const REFERENCE_BONUS_POOL = [
   { key: "dollarPoolFive", value: 5 },
   { key: "dollarPoolTen", value: 10 },
