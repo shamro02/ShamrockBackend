@@ -14,7 +14,7 @@ export const DOLLAR_REEL_INDEX = 2;
 
 /** The discrete bet levels for this game, $0.25 to $5 (confirmed with user). Mirrors
  * frontEnd/src/games/TopDollar/api.ts, where this game actually runs. */
-export const BET_LEVELS = [0.25, 0.5, 0.75, 1, 2, 3, 4, 5];
+export const BET_LEVELS = [0.25, 0.5, 0.75, 1, 1.5, 2, 2.5, 3, 4, 5];
 export const DEFAULT_BET = BET_LEVELS[0];
 export const MIN_BET = BET_LEVELS[0];
 export const MAX_BET = BET_LEVELS[BET_LEVELS.length - 1];
