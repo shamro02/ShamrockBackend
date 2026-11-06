@@ -181,13 +181,10 @@ export type TierKey =
   // control to the Take-It/Try-Again bonus round (see specialReelTiers below) instead of
   // paying a line amount directly.
   | "dollarBonus"
-  // Top Dollar only — the bonus round's note-bundle value pool, stored in `specialReelTiers`
-  // as a second independent weighted table (same "reused field, different meaning per game"
-  // pattern as every other specialReelTiers user). Each row's payoutMultiplier holds a FLAT
-  // dollar amount (NOT multiplied by bet — confirmed with user: bonus payouts are the same
-  // regardless of bet size, unlike every other dollar figure on this game) instead of the
-  // usual bet-multiple; engine.ts sums 1-3 random weighted draws from this table to build
-  // each Take-It/Try-Again offer.
+  // Top Dollar and Gems Deluxe — the bonus round's note-bundle value pool, stored in
+  // `specialReelTiers` as a second independent weighted table (same "reused field, different
+  // meaning per game" pattern as every other specialReelTiers user). Each row's payoutMultiplier
+  // is an x of the bet. 1-3 random weighted draws from this table are summed to build each offer.
   | "dollarPoolFive"
   | "dollarPoolTen"
   | "dollarPoolTwenty"

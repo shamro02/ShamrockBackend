@@ -5,3 +5,4 @@ export const crazy777Meta = {
   minBet: 0.05,
   maxBet: 10,
 } as const;
+
