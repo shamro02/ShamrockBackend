@@ -16,6 +16,37 @@ export interface IUser extends Document {
   disabled: boolean;
   deletedAt: Date | null;
   createdAt: Date;
+  /** Daily bonus (see services/dailyBonus.ts): the hidden board of today's round while it's being
+   * played (null when no round is open), the box indexes opened so far, and when the last round
+   * finished (the next one opens 24h later). */
+  dailyBonusBoard: DailyBonusBox[] | null;
+  dailyBonusOpened: number[];
+  dailyBonusLastClaimAt: Date | null;
+  /** When the player last opened a daily bonus round (picked its first box). */
+  dailyBonusLastOpenedAt: Date | null;
+  /** How many daily bonus rounds the player has finished, and the total they've won from them
+   * (each round is also saved in DailyBonusClaim). */
+  dailyBonusClaimCount: number;
+  dailyBonusTotalWon: number;
+  /** A finished round waiting for the player to press COLLECT: nothing is paid (and the 24h wait
+   * doesn't start) until then. Null when there's nothing to collect. */
+  dailyBonusPending: DailyBonusPending | null;
+}
+
+export interface DailyBonusPending {
+  pickedIndex: number;
+  kind: DailyBonusKind;
+  amount: number;
+  retries: number;
+  openedAt: Date;
+  revealedAt: Date;
+  board: DailyBonusBox[];
+}
+
+export type DailyBonusKind = "prize" | "empty" | "retry";
+export interface DailyBonusBox {
+  kind: DailyBonusKind;
+  amount: number;
 }
 
 const userSchema = new Schema<IUser>({
@@ -30,6 +61,32 @@ const userSchema = new Schema<IUser>({
   disabled: { type: Boolean, required: true, default: false },
   deletedAt: { type: Date, default: null },
   createdAt: { type: Date, default: () => new Date() },
+  dailyBonusBoard: {
+    type: [{ _id: false, kind: { type: String, enum: ["prize", "empty", "retry"], required: true }, amount: { type: Number, required: true } }],
+    default: null,
+    select: false,
+  },
+  dailyBonusOpened: { type: [Number], default: [], select: false },
+  dailyBonusLastClaimAt: { type: Date, default: null },
+  dailyBonusLastOpenedAt: { type: Date, default: null },
+  dailyBonusClaimCount: { type: Number, default: 0 },
+  dailyBonusTotalWon: { type: Number, default: 0 },
+  dailyBonusPending: {
+    type: new Schema(
+      {
+        pickedIndex: { type: Number, required: true },
+        kind: { type: String, enum: ["prize", "empty", "retry"], required: true },
+        amount: { type: Number, required: true },
+        retries: { type: Number, required: true },
+        openedAt: { type: Date, required: true },
+        revealedAt: { type: Date, required: true },
+        board: [{ _id: false, kind: { type: String, required: true }, amount: { type: Number, required: true } }],
+      },
+      { _id: false }
+    ),
+    default: null,
+    select: false,
+  },
 });
 
 // Plain `unique: true, sparse: true` on the field would still collide once more than one

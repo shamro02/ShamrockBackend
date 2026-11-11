@@ -85,7 +85,9 @@ router.get(
       return;
     }
     const doc = await ClientRtpConfig.findOne({ gameId }).lean();
-    res.json({ config: doc?.config ?? null, updatedAt: doc?.updatedAt ?? null });
+    // The table the admin has switched on: table 2 when the toggle is on (and it's saved), else table 1.
+    const active = doc?.useAlt && doc.altConfig ? doc.altConfig : doc?.config ?? null;
+    res.json({ config: active, updatedAt: doc?.updatedAt ?? null });
   })
 );
 
