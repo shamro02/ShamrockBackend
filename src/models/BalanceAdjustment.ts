@@ -1,7 +1,7 @@
 import { Schema, model, Document, Types } from "mongoose";
 
 /** Rows saved before these types existed have `type: null` — see balanceReportController. */
-export type BalanceAdjustmentType = "admin_add" | "admin_remove" | "starting_balance" | "demo_credits";
+export type BalanceAdjustmentType = "admin_add" | "admin_remove" | "starting_balance" | "demo_credits" | "daily_bonus";
 
 export interface IBalanceAdjustment extends Document {
   userId: Types.ObjectId;
@@ -22,7 +22,7 @@ const balanceAdjustmentSchema = new Schema<IBalanceAdjustment>({
   newBalance: { type: Number, required: true },
   delta: { type: Number, required: true },
   createdBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
-  type: { type: String, enum: ["admin_add", "admin_remove", "starting_balance", "demo_credits"], default: null },
+  type: { type: String, enum: ["admin_add", "admin_remove", "starting_balance", "demo_credits", "daily_bonus"], default: null },
   username: { type: String, default: null },
   createdByUsername: { type: String, default: null },
   createdAt: { type: Date, default: () => new Date() },

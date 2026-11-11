@@ -19,6 +19,7 @@ const TYPE_LABELS: Record<ReportType, string> = {
   admin_set: "Set by admin (old)",
   starting_balance: "Starting balance",
   demo_credits: "Demo credits",
+  daily_bonus: "Daily bonus",
 };
 
 function typeFilter(type: string): Record<string, unknown> {
@@ -33,6 +34,8 @@ function typeFilter(type: string): Record<string, unknown> {
       return { type: "starting_balance" };
     case "demo_credits":
       return { $or: [{ type: "demo_credits" }, LEGACY_SELF] };
+    case "daily_bonus":
+      return { type: "daily_bonus" };
     default:
       return {};
   }
