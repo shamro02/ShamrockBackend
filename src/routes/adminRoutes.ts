@@ -15,6 +15,7 @@ import fishGameRoutes from "./admin/fishGame";
 import jackpotRoutes from "./admin/jackpot";
 import lobbyRoutes from "./admin/lobby";
 import rtpConfigRoutes from "./admin/rtpConfig";
+import generalRtpRoutes from "./admin/generalRtp";
 import maintenanceRoutes from "./admin/maintenance";
 import geoBlockRoutes from "./admin/geoBlock";
 
@@ -36,6 +37,7 @@ router.use("/fish-game", fishGameRoutes);
 router.use("/jackpot", jackpotRoutes);
 router.use("/lobby", lobbyRoutes);
 router.use("/rtp-config", rtpConfigRoutes);
+router.use("/general-rtp", generalRtpRoutes);
 router.use("/maintenance", maintenanceRoutes);
 router.use("/geo-block", geoBlockRoutes);
 router.use("/", feedRoutes);

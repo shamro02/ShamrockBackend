@@ -10,6 +10,7 @@ export const DAILY_BONUS_BOX_COUNT = 8;
  * no 24h wait). Set back to false before going live. */
 export const DAILY_BONUS_TEST_MODE = false;
 
+
 export const DAILY_BONUS_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 const PRIZE_BOXES = 4;

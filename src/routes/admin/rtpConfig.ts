@@ -18,6 +18,7 @@ export const SERVER_RTP_CONFIG_GAMES = new Set([
   "shamrock-spin",
   "sizzling-7s",
   "the-finer-thing",
+  "president-45",
   "top-dollar",
   "vegas-hits",
   "zeus-vs-hades",
