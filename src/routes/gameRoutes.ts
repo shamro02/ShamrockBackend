@@ -27,6 +27,8 @@ import lifeOfLuxuryRoutes from "../games/LifeOfLuxury/routes";
 import { lifeOfLuxuryMeta } from "../games/LifeOfLuxury/meta";
 import theFinerThingRoutes from "../games/TheFinerThing/routes";
 import { theFinerThingMeta } from "../games/TheFinerThing/meta";
+import president45Routes from "../games/President45/routes";
+import { president45Meta } from "../games/President45/meta";
 import rubberDuckRoutes from "../games/RubberDuck/routes";
 import { rubberDuckMeta } from "../games/RubberDuck/meta";
 import topDollarRoutes from "../games/TopDollar/routes";
@@ -56,6 +58,7 @@ const games = [
   { meta: vegasHitsMeta, router: vegasHitsRoutes },
   { meta: lifeOfLuxuryMeta, router: lifeOfLuxuryRoutes },
   { meta: theFinerThingMeta, router: theFinerThingRoutes },
+  { meta: president45Meta, router: president45Routes },
   { meta: rubberDuckMeta, router: rubberDuckRoutes },
   { meta: topDollarMeta, router: topDollarRoutes },
   { meta: gemsDeluxeMeta, router: gemsDeluxeRoutes },
