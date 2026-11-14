@@ -2,7 +2,7 @@ import { Router } from "express";
 import { requireAuth } from "../middleware/requireAuth";
 import { requireStaff, requireAccess, requireAdminStaff } from "../middleware/requireStaff";
 import { asyncHandler } from "../utils/asyncHandler";
-import { streamEvents } from "../controllers/admin/feedController";
+import { streamEvents, getSseTicket } from "../controllers/admin/feedController";
 import { getProfile, updateProfile, updateAvatar, removeAvatar } from "../controllers/admin/profileController";
 import usersRoutes from "./admin/users";
 import vendorsRoutes from "./admin/vendors";
@@ -31,6 +31,9 @@ const router = Router();
 router.get("/events", asyncHandler(streamEvents));
 
 router.use(requireAuth, asyncHandler(requireStaff));
+// Live updates for every dashboard page (spins, balance changes, who's online) — every Super Admin
+// and Vendor; a Vendor's stream only carries events about its own players (feedController).
+router.get("/sse-events-ticket", asyncHandler(getSseTicket));
 // the caller's own profile — every Super Admin / Vendor, no permission needed
 router.get("/profile", asyncHandler(getProfile));
 router.patch("/profile", asyncHandler(updateProfile));

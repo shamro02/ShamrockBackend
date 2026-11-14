@@ -37,6 +37,7 @@ export async function getRecentSpins(req: Request, res: Response): Promise<void>
 }
 
 /** Only reached behind live_feed.view (routes/adminRoutes.ts). */
+/** A one-time ticket for the live event stream — every Super Admin / Vendor (routes/adminRoutes.ts). */
 export async function getSseTicket(req: Request, res: Response): Promise<void> {
   res.json({ ticket: mintSseTicket(req.userId as string) });
 }
@@ -49,14 +50,12 @@ export async function streamEvents(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  const user = await User.findById(claim.userId).select("role permissions disabled deletedAt").lean();
-  const allowed =
-    !!user &&
-    !user.disabled &&
-    !user.deletedAt &&
-    (user.role === "admin" || (user.role === "vendor" && (user.permissions ?? []).includes("live_feed.view")));
+  // Every Super Admin / Vendor gets live updates (its dashboard pages refresh themselves); a Vendor
+  // only ever receives events about its own players (below).
+  const user = await User.findById(claim.userId).select("role disabled deletedAt").lean();
+  const allowed = !!user && !user.disabled && !user.deletedAt && (user.role === "admin" || user.role === "vendor");
   if (!allowed) {
-    res.status(403).json({ error: "Live feed access required" });
+    res.status(403).json({ error: "Dashboard access required" });
     return;
   }
 

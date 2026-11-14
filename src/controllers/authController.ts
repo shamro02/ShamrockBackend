@@ -13,6 +13,8 @@ function publicUser(user: {
   permissions?: string[];
   avatar?: string | null;
   fullName?: string | null;
+  phone?: string | null;
+  createdAt?: Date;
 }) {
   return {
     id: String(user._id),
@@ -26,6 +28,9 @@ function publicUser(user: {
     permissions: user.role === "vendor" ? user.permissions ?? [] : [],
     // profile picture (dashboard → Profile)
     avatarUrl: user.avatar ?? null,
+    // shown in the player's profile popup on the home page
+    phone: user.phone ?? null,
+    createdAt: user.createdAt ? user.createdAt.toISOString() : null,
   };
 }
 
