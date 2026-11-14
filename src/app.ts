@@ -8,17 +8,13 @@ import gameRoutes from "./routes/gameRoutes";
 import adminRoutes from "./routes/adminRoutes";
 import jackpotRoutes from "./routes/jackpotRoutes";
 import lobbyRoutes from "./routes/lobbyRoutes";
-import siteRoutes from "./routes/siteRoutes";
-import { maintenanceGate } from "./middleware/maintenanceGate";
-import { geoBlockGate } from "./middleware/geoBlockGate";
-import { asyncHandler } from "./utils/asyncHandler";
 
 const LAN_ORIGIN_PATTERN =
   /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|192\.168\.\d+\.\d+)(:\d+)?$/;
 
 export function createApp(): Express {
   const app = express();
-  // real visitor IP behind a reverse proxy (needed by the country block) — see env.trustProxy
+  // real visitor IP behind a reverse proxy (rate limits, logs) — see env.trustProxy
   app.set("trust proxy", env.trustProxy);
 
   app.use(helmet());
@@ -44,7 +40,8 @@ export function createApp(): Express {
       maxAge: 86400,
     })
   );
-  app.use(express.json());
+  // 400 KB: room for a profile picture upload (dashboard → Profile, max ≈ 220 KB); other requests are small
+  app.use(express.json({ limit: "400kb" }));
   // Keep every API response out of search engines / caches of crawlers (the frontend also has a
   // noindex robots meta tag and robots.txt).
   app.use((_req, res, next) => {
@@ -58,19 +55,12 @@ export function createApp(): Express {
 
   app.get("/health", (_req, res) => res.json({ status: "ok" }));
 
-  // Maintenance mode (admin dashboard): player routes are refused while it's on — see
-  // middleware/maintenanceGate. Login, site status and the admin API stay reachable.
-  // Country block (admin dashboard): same player routes, refused for blocked countries — see
-  // middleware/geoBlockGate.
-  const gate = asyncHandler(maintenanceGate);
-  const geo = asyncHandler(geoBlockGate);
-  app.use("/api/site", siteRoutes);
   app.use("/api/auth", authRoutes);
-  app.use("/api/users", geo, gate, userRoutes);
-  app.use("/api/games", geo, gate, gameRoutes);
+  app.use("/api/users", userRoutes);
+  app.use("/api/games", gameRoutes);
   app.use("/api/admin", adminRoutes);
-  app.use("/api/jackpot", geo, gate, jackpotRoutes);
-  app.use("/api/lobby", geo, gate, lobbyRoutes);
+  app.use("/api/jackpot", jackpotRoutes);
+  app.use("/api/lobby", lobbyRoutes);
 
   app.use((_req, res) => {
     res.status(404).json({ error: "Not found" });

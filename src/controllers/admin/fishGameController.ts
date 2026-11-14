@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { FishGameConfig } from "../../models/FishGameConfig";
 import { FishSession } from "../../models/FishSession";
+import { userIdScope } from "../../middleware/requireStaff";
 import { getFishConfig, invalidateFishConfigCache } from "../../games/FishGame/engine";
 import { fishGameMeta } from "../../games/FishGame/meta";
 import {
@@ -164,7 +165,8 @@ export async function listFishGameSessions(req: Request, res: Response): Promise
   const range = parseRange(req.query.range);
   const limit = Math.min(MAX_SESSION_LIMIT, Math.max(1, Number(req.query.limit) || DEFAULT_SESSION_LIMIT));
 
-  const sessions = await FishSession.find(sessionMatch(range))
+  // a Vendor sees only its own players' visits
+  const sessions = await FishSession.find({ ...sessionMatch(range), ...(await userIdScope(req.staff!)) })
     .sort({ startedAt: -1 })
     .limit(limit)
     .populate<{ userId: { _id: unknown; username: string } | null }>("userId", "username")

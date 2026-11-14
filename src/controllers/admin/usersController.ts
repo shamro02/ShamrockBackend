@@ -10,13 +10,29 @@ import { isOnline } from "../../realtime/presence";
 import { emitBalanceEvent } from "../../realtime/eventBus";
 import { env } from "../../config/env";
 import { encryptPassword, decryptPassword } from "../../utils/passwordVault";
+import { canAccess, playerInScope, playerScope, Staff } from "../../middleware/requireStaff";
 
-/** Decrypts the stored password (if present) into a plain `password` field, dropping the raw ciphertext. */
+/**
+ * Players in the dashboard. The admin reaches every player; a Vendor only its own (every action
+ * below checks that — a Vendor asking for another Vendor's player gets "not found").
+ */
+
+/** Decrypts the stored password (if present) into a plain `password` field, dropping the raw
+ * ciphertext. Only shown to the admin and to Vendors with players.view_password. */
 function withPlainPassword<T extends { passwordEncrypted?: string | null }>(
-  user: T
+  user: T,
+  staff?: Staff
 ): Omit<T, "passwordEncrypted"> & { password: string | null } {
   const { passwordEncrypted, ...rest } = user;
-  return { ...rest, password: passwordEncrypted ? decryptPassword(passwordEncrypted) : null };
+  const allowed = !staff || canAccess(staff, "players.view_password");
+  return { ...rest, password: allowed && passwordEncrypted ? decryptPassword(passwordEncrypted) : null };
+}
+
+/** False (and a 404 sent) when the player isn't this staff member's to manage. */
+async function ensureInScope(req: Request, res: Response): Promise<boolean> {
+  if (await playerInScope(req.staff!, req.params.id)) return true;
+  res.status(404).json({ error: "User not found" });
+  return false;
 }
 
 async function generateUniqueUsername(): Promise<string> {
@@ -33,14 +49,31 @@ export async function listUsers(req: Request, res: Response): Promise<void> {
   const filter =
     status === "deleted" ? { deletedAt: { $ne: null } } : status === "all" ? {} : { deletedAt: null };
 
-  const users = await User.find(filter).sort({ createdAt: -1 }).select("-passwordHash +passwordEncrypted");
+  // Admin: every player (optionally one Vendor's: ?vendorId=); a Vendor: its own players.
+  const vendorFilter =
+    req.staff!.role === "admin" && typeof req.query.vendorId === "string" && Types.ObjectId.isValid(req.query.vendorId)
+      ? { vendorId: new Types.ObjectId(req.query.vendorId) }
+      : {};
+  const users = await User.find({ ...filter, ...playerScope(req.staff!), ...vendorFilter })
+    .sort({ createdAt: -1 })
+    .select("-passwordHash +passwordEncrypted");
+  // The Vendor each player belongs to, by username (for the Players table).
+  const vendorIds = [...new Set(users.map((u) => (u.vendorId ? String(u.vendorId) : "")).filter(Boolean))];
+  const vendors = await User.find({ _id: { $in: vendorIds }, role: "vendor" }).select("username").lean();
+  const vendorNames = new Map(vendors.map((v) => [String(v._id), v.username]));
   res.json({
-    users: users.map((u) => withPlainPassword({ ...u.toObject(), online: isOnline(String(u._id)) })),
+    users: users.map((u) =>
+      withPlainPassword({
+        ...u.toObject(),
+        vendorUsername: u.vendorId ? vendorNames.get(String(u.vendorId)) ?? null : null,
+        online: isOnline(String(u._id)),
+      }, req.staff)
+    ),
   });
 }
 
-export async function onlineNow(_req: Request, res: Response): Promise<void> {
-  const users = await User.find({ deletedAt: null }).select("-passwordHash");
+export async function onlineNow(req: Request, res: Response): Promise<void> {
+  const users = await User.find({ deletedAt: null, ...playerScope(req.staff!) }).select("-passwordHash");
   const online = users.filter((u) => isOnline(String(u._id)));
   res.json({ users: online });
 }
@@ -52,6 +85,27 @@ export async function createUser(req: Request, res: Response): Promise<void> {
   if (balance < 0) {
     res.status(400).json({ error: "startingBalance must be non-negative" });
     return;
+  }
+  // A starting balance is money added — a Vendor needs balance.add for it.
+  if (balance > 0 && !canAccess(req.staff, "balance.add")) {
+    res.status(403).json({ error: "You don't have access to add money — set the starting balance to 0" });
+    return;
+  }
+  // Every player belongs to a Vendor: a Vendor's new player is its own; the admin must pick one.
+  let vendorId: string;
+  if (req.staff?.role === "vendor") {
+    vendorId = req.staff.userId;
+  } else {
+    const chosen = req.body?.vendorId;
+    const vendor =
+      typeof chosen === "string" && Types.ObjectId.isValid(chosen)
+        ? await User.findOne({ _id: chosen, role: "vendor", deletedAt: null, disabled: false }).select("_id").lean()
+        : null;
+    if (!vendor) {
+      res.status(400).json({ error: "Choose the vendor this player belongs to" });
+      return;
+    }
+    vendorId = String(vendor._id);
   }
 
   const username = await generateUniqueUsername();
@@ -67,6 +121,7 @@ export async function createUser(req: Request, res: Response): Promise<void> {
     passwordEncrypted: encryptPassword(password),
     balance,
     role: "user",
+    vendorId,
   });
 
   if (balance > 0) {
@@ -85,12 +140,13 @@ export async function createUser(req: Request, res: Response): Promise<void> {
   }
 
   res.status(201).json({
-    user: withPlainPassword({ ...user.toObject(), passwordHash: undefined }),
+    user: withPlainPassword({ ...user.toObject(), passwordHash: undefined }, req.staff),
     credentials: { username, password },
   });
 }
 
 export async function getUser(req: Request, res: Response): Promise<void> {
+  if (!(await ensureInScope(req, res))) return;
   const { id } = req.params;
   const user = await User.findById(id).select("-passwordHash +passwordEncrypted");
   if (!user) {
@@ -101,11 +157,13 @@ export async function getUser(req: Request, res: Response): Promise<void> {
   const [balanceHistory, spins, pendingForcedOutcomes] = await Promise.all([
     BalanceAdjustment.find({ userId: id }).sort({ createdAt: -1 }).limit(50),
     SpinHistory.find({ userId: id }).sort({ createdAt: -1 }).limit(50),
-    ForcedOutcome.find({ userId: id, status: "pending" }).sort({ createdAt: -1 }),
+    canAccess(req.staff, "force_outcome.manage")
+      ? ForcedOutcome.find({ userId: id, status: "pending" }).sort({ createdAt: -1 })
+      : Promise.resolve([]),
   ]);
 
   res.json({
-    user: withPlainPassword({ ...user.toObject(), online: isOnline(id) }),
+    user: withPlainPassword({ ...user.toObject(), online: isOnline(id) }, req.staff),
     balanceHistory,
     spins,
     pendingForcedOutcomes,
@@ -113,6 +171,7 @@ export async function getUser(req: Request, res: Response): Promise<void> {
 }
 
 export async function updateUser(req: Request, res: Response): Promise<void> {
+  if (!(await ensureInScope(req, res))) return;
   const { id } = req.params;
   const { fullName, phone, email } = req.body ?? {};
 
@@ -143,6 +202,7 @@ export async function updateUser(req: Request, res: Response): Promise<void> {
 }
 
 export async function resetPassword(req: Request, res: Response): Promise<void> {
+  if (!(await ensureInScope(req, res))) return;
   const { id } = req.params;
   const user = await User.findById(id);
   if (!user || user.deletedAt) {
@@ -159,6 +219,7 @@ export async function resetPassword(req: Request, res: Response): Promise<void> 
 }
 
 export async function disableUser(req: Request, res: Response): Promise<void> {
+  if (!(await ensureInScope(req, res))) return;
   const { id } = req.params;
   const disabled = Boolean(req.body?.disabled);
 
@@ -171,6 +232,7 @@ export async function disableUser(req: Request, res: Response): Promise<void> {
 }
 
 export async function deleteUser(req: Request, res: Response): Promise<void> {
+  if (!(await ensureInScope(req, res))) return;
   const { id } = req.params;
   // Soft delete: destroy the login credential irreversibly but keep history rows for the record.
   const randomHash = await bcrypt.hash(generateNumericCode(20), 10);
@@ -189,6 +251,7 @@ export async function deleteUser(req: Request, res: Response): Promise<void> {
 }
 
 export async function purgeUser(req: Request, res: Response): Promise<void> {
+  if (!(await ensureInScope(req, res))) return;
   const { id } = req.params;
   const user = await User.findById(id);
   if (!user) {
@@ -228,6 +291,11 @@ export async function adjustUserBalance(req: Request, res: Response): Promise<vo
     res.status(400).json({ error: 'action must be "add" or "remove"' });
     return;
   }
+  if (!canAccess(req.staff, action === "add" ? "balance.add" : "balance.remove")) {
+    res.status(403).json({ error: `You don't have access to ${action} money` });
+    return;
+  }
+  if (!(await ensureInScope(req, res))) return;
   if (!Number.isFinite(amount) || amount <= 0 || Math.abs(roundCents(amount) - amount) > 1e-9) {
     res.status(400).json({ error: "Amount must be above 0 with at most 2 decimal places" });
     return;

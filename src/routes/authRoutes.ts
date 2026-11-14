@@ -1,6 +1,6 @@
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
-import { register, login, me } from "../controllers/authController";
+import { login, me } from "../controllers/authController";
 import { requireAuth } from "../middleware/requireAuth";
 import { asyncHandler } from "../utils/asyncHandler";
 
@@ -14,7 +14,8 @@ const loginRateLimiter = rateLimit({
 
 const router = Router();
 
-router.post("/register", asyncHandler(register));
+// No sign-up / register route: nobody creates their own account. Players are created from the
+// dashboard by their Vendor (or by the Super Admin under a chosen Vendor).
 router.post("/login", loginRateLimiter, asyncHandler(login));
 router.get("/me", requireAuth, asyncHandler(me));
 

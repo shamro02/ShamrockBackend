@@ -1,9 +1,11 @@
 import { Router } from "express";
 import { requireAuth } from "../middleware/requireAuth";
-import { requireAdmin } from "../middleware/requireAdmin";
+import { requireStaff, requireAccess, requireAdminStaff } from "../middleware/requireStaff";
 import { asyncHandler } from "../utils/asyncHandler";
 import { streamEvents } from "../controllers/admin/feedController";
+import { getProfile, updateProfile, updateAvatar, removeAvatar } from "../controllers/admin/profileController";
 import usersRoutes from "./admin/users";
+import vendorsRoutes from "./admin/vendors";
 import balanceReportRoutes from "./admin/balanceReport";
 import forcedOutcomesRoutes from "./admin/forcedOutcomes";
 import gameSettingsRoutes from "./admin/gameSettings";
@@ -16,30 +18,40 @@ import jackpotRoutes from "./admin/jackpot";
 import lobbyRoutes from "./admin/lobby";
 import rtpConfigRoutes from "./admin/rtpConfig";
 import generalRtpRoutes from "./admin/generalRtp";
-import maintenanceRoutes from "./admin/maintenance";
-import geoBlockRoutes from "./admin/geoBlock";
 
+/**
+ * The dashboard API — the admin (everything) and Vendors (their own dashboard: only the features
+ * the admin gave them, see config/vendorPermissions.ts, and only their own players). Every section
+ * checks the permission here on the server; the controllers limit a Vendor's data to its players.
+ */
 const router = Router();
 
 // SSE authenticates itself via a short-lived ticket (EventSource can't send custom
-// headers), so this must stay outside the Bearer-token requireAuth/requireAdmin gate below.
+// headers), so this must stay outside the Bearer-token gate below (it checks access itself).
 router.get("/events", asyncHandler(streamEvents));
 
-router.use(requireAuth, asyncHandler(requireAdmin));
+router.use(requireAuth, asyncHandler(requireStaff));
+// the caller's own profile — every Super Admin / Vendor, no permission needed
+router.get("/profile", asyncHandler(getProfile));
+router.patch("/profile", asyncHandler(updateProfile));
+router.put("/profile/avatar", asyncHandler(updateAvatar));
+router.delete("/profile/avatar", asyncHandler(removeAvatar));
+// players: per-action permissions in routes/admin/users.ts
 router.use("/users", usersRoutes);
-router.use("/balance-report", balanceReportRoutes);
-router.use("/forced-outcomes", forcedOutcomesRoutes);
-router.use("/game-settings", gameSettingsRoutes);
-router.use("/paytable", paytableRoutes);
-router.use("/earnings", earningsRoutes);
-router.use("/stats", statsRoutes);
-router.use("/fish-game", fishGameRoutes);
-router.use("/jackpot", jackpotRoutes);
-router.use("/lobby", lobbyRoutes);
-router.use("/rtp-config", rtpConfigRoutes);
-router.use("/general-rtp", generalRtpRoutes);
-router.use("/maintenance", maintenanceRoutes);
-router.use("/geo-block", geoBlockRoutes);
-router.use("/", feedRoutes);
+router.use("/vendors", requireAdminStaff, vendorsRoutes);
+router.use("/stats", requireAccess("overview.view"), statsRoutes);
+router.use("/earnings", requireAccess("earnings.view"), earningsRoutes);
+router.use("/balance-report", requireAccess("balance_report.view"), balanceReportRoutes);
+router.use("/forced-outcomes", requireAccess("force_outcome.manage"), forcedOutcomesRoutes);
+// site-wide settings (they change the game for every player)
+router.use("/game-settings", requireAccess("rtp_control.manage", "game_rtp.manage"), gameSettingsRoutes);
+router.use("/paytable", requireAccess("rtp_control.manage", "game_rtp.manage"), paytableRoutes);
+router.use("/rtp-config", requireAccess("rtp_control.manage", "game_rtp.manage"), rtpConfigRoutes);
+router.use("/general-rtp", requireAccess("general_rtp.manage"), generalRtpRoutes);
+router.use("/fish-game", requireAccess("fish_game.manage"), fishGameRoutes);
+router.use("/jackpot", requireAccess("jackpot.manage"), jackpotRoutes);
+router.use("/lobby", requireAccess("lobby_games.manage"), lobbyRoutes);
+// live feed: /spins/recent and the SSE ticket
+router.use("/", requireAccess("live_feed.view"), feedRoutes);
 
 export default router;

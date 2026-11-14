@@ -1,10 +1,8 @@
 import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import { IUser, User, UserRole } from "../models/User";
-import { BalanceAdjustment } from "../models/BalanceAdjustment";
 import { signToken } from "../utils/jwt";
 import { env } from "../config/env";
-import { encryptPassword } from "../utils/passwordVault";
 
 function publicUser(user: {
   _id: unknown;
@@ -12,13 +10,22 @@ function publicUser(user: {
   username: string;
   balance: number;
   role: UserRole;
+  permissions?: string[];
+  avatar?: string | null;
+  fullName?: string | null;
 }) {
   return {
     id: String(user._id),
     email: user.email,
     username: user.username,
+    // full name (a Vendor's dashboard address is built from it)
+    fullName: user.fullName ?? null,
     balance: user.balance,
     role: user.role,
+    // Vendors: the dashboard features the admin gave them (their dashboard shows only these)
+    permissions: user.role === "vendor" ? user.permissions ?? [] : [],
+    // profile picture (dashboard → Profile)
+    avatarUrl: user.avatar ?? null,
   };
 }
 
@@ -32,52 +39,10 @@ async function syncAdminRole(user: IUser): Promise<IUser> {
   return user;
 }
 
-export async function register(req: Request, res: Response): Promise<void> {
-  const { email, username, password } = req.body ?? {};
-
-  if (typeof email !== "string" || typeof username !== "string" || typeof password !== "string") {
-    res.status(400).json({ error: "email, username and password are required" });
-    return;
-  }
-  if (password.length < 6) {
-    res.status(400).json({ error: "Password must be at least 6 characters" });
-    return;
-  }
-
-  const normalizedEmail = email.trim().toLowerCase();
-  const existing = await User.findOne({ email: normalizedEmail });
-  if (existing) {
-    res.status(409).json({ error: "An account with this email already exists" });
-    return;
-  }
-
-  const passwordHash = await bcrypt.hash(password, 10);
-  const user = await User.create({
-    email: normalizedEmail,
-    username: username.trim(),
-    passwordHash,
-    passwordEncrypted: encryptPassword(password),
-    balance: env.startingBalance,
-    role: env.adminEmails.includes(normalizedEmail) ? "admin" : "user",
-  });
-
-  if (user.balance > 0) {
-    // Not fatal: the account already exists, so failing here would strand the sign-up.
-    await BalanceAdjustment.create({
-      userId: user._id,
-      previousBalance: 0,
-      newBalance: user.balance,
-      delta: user.balance,
-      createdBy: user._id,
-      type: "starting_balance",
-      username: user.username,
-      createdByUsername: user.username,
-    }).catch((err) => console.error("Could not record starting balance", err));
-  }
-
-  const token = signToken({ userId: String(user._id) });
-  res.status(201).json({ token, user: publicUser(user) });
-}
+/**
+ * There is no sign-up: nobody can create their own account. Players are created by their Vendor
+ * (or by the Super Admin under a chosen Vendor) from the dashboard — see admin/usersController.ts.
+ */
 
 /** Accepts either an email or a username as the login identifier (admin-generated accounts have no email). */
 export async function login(req: Request, res: Response): Promise<void> {

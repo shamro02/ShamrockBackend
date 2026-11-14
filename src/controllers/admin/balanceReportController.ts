@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { Types } from "mongoose";
 import { BalanceAdjustment, BalanceAdjustmentType } from "../../models/BalanceAdjustment";
 import { User } from "../../models/User";
+import { scopedPlayerIds, Staff } from "../../middleware/requireStaff";
 
 const PAGE_SIZE = 50;
 const MAX_EXPORT_ROWS = 50_000;
@@ -51,8 +52,11 @@ function parseDate(value: unknown): Date | null | undefined {
 
 /** The match for the query's filters, or null if a filter is invalid. ObjectIds are real ObjectIds
  * here because this also goes into an aggregate, which doesn't cast them the way find() does. */
-async function buildMatch(query: Request["query"]): Promise<Record<string, unknown> | null> {
+async function buildMatch(query: Request["query"], staff: Staff): Promise<Record<string, unknown> | null> {
   const conditions: Record<string, unknown>[] = [typeFilter(String(query.type ?? "all"))];
+  // a Vendor: only its own players' records
+  const scoped = await scopedPlayerIds(staff);
+  if (scoped !== null) conditions.push({ userId: { $in: scoped } });
 
   const from = parseDate(query.from);
   const to = parseDate(query.to);
@@ -109,7 +113,7 @@ function findRows(match: Record<string, unknown>, skip: number, limit: number) {
 }
 
 export async function getBalanceReport(req: Request, res: Response): Promise<void> {
-  const match = await buildMatch(req.query);
+  const match = await buildMatch(req.query, req.staff!);
   if (!match) {
     res.status(400).json({ error: "Invalid filter" });
     return;
@@ -129,7 +133,10 @@ export async function getBalanceReport(req: Request, res: Response): Promise<voi
         },
       },
     ]),
-    User.find({ role: "admin" }).select("username").sort({ username: 1 }).lean(),
+    // "Changed by" filter: admins and Vendors (a Vendor only sees itself)
+    req.staff!.role === "admin"
+      ? User.find({ role: { $in: ["admin", "vendor"] } }).select("username").sort({ username: 1 }).lean()
+      : User.find({ _id: req.staff!.userId }).select("username").lean(),
   ]);
 
   const added = totalsAgg[0]?.added ?? 0;
@@ -156,7 +163,7 @@ function csvText(value: string): string {
 }
 
 export async function exportBalanceReport(req: Request, res: Response): Promise<void> {
-  const match = await buildMatch(req.query);
+  const match = await buildMatch(req.query, req.staff!);
   if (!match) {
     res.status(400).json({ error: "Invalid filter" });
     return;

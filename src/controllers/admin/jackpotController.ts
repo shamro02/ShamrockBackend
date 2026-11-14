@@ -3,6 +3,7 @@ import { Types } from "mongoose";
 import { JackpotState, JACKPOT_STATE_KEY, JACKPOT_TIERS, JACKPOT_TIER_LABELS, JackpotTierKey } from "../../models/JackpotState";
 import { JackpotHit } from "../../models/JackpotHit";
 import { User } from "../../models/User";
+import { playerInScope, Staff } from "../../middleware/requireStaff";
 import {
   LOCK_BEFORE_MS,
   estimateMinutesToFull,
@@ -24,7 +25,9 @@ async function usernamesById(ids: (string | null | undefined)[]): Promise<Map<st
   return new Map(users.map((u) => [String(u._id), u.username]));
 }
 
-async function isPlayableUser(userId: unknown): Promise<boolean> {
+/** A jackpot winner must be an active player — and, for a Vendor, one of its own players. */
+async function isPlayableUser(userId: unknown, staff?: Staff): Promise<boolean> {
+  if (staff && !(await playerInScope(staff, userId))) return false;
   if (typeof userId !== "string" || !Types.ObjectId.isValid(userId)) return false;
   const user = await User.findById(userId).select("disabled deletedAt").lean();
   return !!user && !user.disabled && !user.deletedAt;
@@ -150,7 +153,7 @@ export async function createJackpotHit(req: Request, res: Response): Promise<voi
     res.status(400).json({ error: "winnerMode must be random or player" });
     return;
   }
-  if (winnerMode === "player" && !(await isPlayableUser(userId))) {
+  if (winnerMode === "player" && !(await isPlayableUser(userId, req.staff))) {
     res.status(400).json({ error: "Select an active player as the winner" });
     return;
   }
@@ -201,7 +204,7 @@ export async function updateJackpotHit(req: Request, res: Response): Promise<voi
       res.status(400).json({ error: "winnerMode must be random or player" });
       return;
     }
-    if (winnerMode === "player" && !(await isPlayableUser(userId))) {
+    if (winnerMode === "player" && !(await isPlayableUser(userId, req.staff))) {
       res.status(400).json({ error: "Select an active player as the winner" });
       return;
     }
@@ -254,7 +257,7 @@ export async function updateJackpotAuto(req: Request, res: Response): Promise<vo
     res.status(400).json({ error: "enabled must be true or false" });
     return;
   }
-  if (userId !== null && userId !== undefined && !(await isPlayableUser(userId))) {
+  if (userId !== null && userId !== undefined && !(await isPlayableUser(userId, req.staff))) {
     res.status(400).json({ error: "Select an active player as the winner" });
     return;
   }

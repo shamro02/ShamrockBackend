@@ -1,0 +1,261 @@
+import { Request, Response } from "express";
+import { Types } from "mongoose";
+import { randomInt } from "crypto";
+import bcrypt from "bcryptjs";
+import { User } from "../../models/User";
+import { cleanVendorPermissions } from "../../config/vendorPermissions";
+import { encryptPassword, decryptPassword } from "../../utils/passwordVault";
+
+/**
+ * Vendors (dashboard → Vendor → Add Vendor). Behind requireAuth + requireAdmin (routes/adminRoutes.ts),
+ * so only an admin (the Super Admin) can use any of this. A Vendor is an account with role "vendor".
+ *
+ * Delete is a soft delete (the Vendor can't log in and moves to the "Deleted" tab); purge then
+ * removes a deleted Vendor from the database for good.
+ */
+
+const USERNAME_PATTERN = /^[A-Za-z0-9_.-]{3,32}$/;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const PHONE_PATTERN = /^[+\d][\d\s()-]{4,24}$/;
+const PASSWORD_MIN_LENGTH = 8;
+const VENDOR_FIELDS = "username fullName email phone permissions disabled deletedAt createdAt +passwordEncrypted";
+
+const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+type Check<T> = { ok: true; value: T } | { ok: false; error: string };
+
+// Every value is checked for its type first (an object where a string belongs is how query
+// injection gets in), then trimmed and validated.
+function checkFullName(value: unknown): Check<string> {
+  const name = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
+  if (!name) return { ok: false, error: "Full name is required" };
+  if (name.length > 80) return { ok: false, error: "Full name is too long (max 80 characters)" };
+  return { ok: true, value: name };
+}
+
+function checkEmail(value: unknown): Check<string | null> {
+  if (value === undefined || value === null || value === "") return { ok: true, value: null };
+  if (typeof value !== "string") return { ok: false, error: "Invalid email address" };
+  const mail = value.trim().toLowerCase() || null;
+  if (mail && (mail.length > 254 || !EMAIL_PATTERN.test(mail))) return { ok: false, error: "Invalid email address" };
+  return { ok: true, value: mail };
+}
+
+function checkPhone(value: unknown): Check<string | null> {
+  if (value === undefined || value === null || value === "") return { ok: true, value: null };
+  if (typeof value !== "string") return { ok: false, error: "Invalid phone number" };
+  const tel = value.trim() || null;
+  if (tel && !PHONE_PATTERN.test(tel)) return { ok: false, error: "Invalid phone number" };
+  return { ok: true, value: tel };
+}
+
+// No look-alike characters (0/O, 1/l/I), so a reset password read out or copied by hand is typed right.
+const PASSWORD_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+function generatePassword(length = 10): string {
+  for (;;) {
+    let out = "";
+    for (let i = 0; i < length; i++) out += PASSWORD_CHARS[randomInt(0, PASSWORD_CHARS.length)];
+    if (/\d/.test(out) && /[a-z]/.test(out) && /[A-Z]/.test(out)) return out;
+  }
+}
+
+function readPassword(encrypted: string | null | undefined): string | null {
+  if (!encrypted) return null;
+  try {
+    return decryptPassword(encrypted);
+  } catch {
+    return null;
+  }
+}
+
+/** What the dashboard shows for a Vendor — the current password too (admin only), never the hash.
+ * Vendors added before passwords were stored have password null. */
+function publicVendor(v: {
+  _id: unknown;
+  username: string;
+  fullName: string | null;
+  email: string | null;
+  phone: string | null;
+  permissions?: string[];
+  passwordEncrypted?: string | null;
+  disabled: boolean;
+  deletedAt?: Date | null;
+  createdAt: Date;
+}) {
+  return {
+    _id: String(v._id),
+    username: v.username,
+    fullName: v.fullName,
+    email: v.email,
+    phone: v.phone,
+    permissions: v.permissions ?? [],
+    password: readPassword(v.passwordEncrypted),
+    disabled: v.disabled,
+    deletedAt: v.deletedAt ?? null,
+    createdAt: v.createdAt,
+  };
+}
+
+/** The Vendor with this id (any status), or null — a bad id is just "not found". */
+async function findVendor(id: unknown) {
+  if (typeof id !== "string" || !Types.ObjectId.isValid(id)) return null;
+  return User.findOne({ _id: id, role: "vendor" }).select(VENDOR_FIELDS);
+}
+
+const notFound = (res: Response) => res.status(404).json({ error: "Vendor not found" });
+
+/** GET /api/admin/vendors?status=active|deleted|all — newest first. */
+export async function listVendors(req: Request, res: Response): Promise<void> {
+  const status = String(req.query.status ?? "active");
+  const filter =
+    status === "deleted" ? { deletedAt: { $ne: null } } : status === "all" ? {} : { deletedAt: null };
+  const vendors = await User.find({ role: "vendor", ...filter }).sort({ createdAt: -1 }).select(VENDOR_FIELDS).lean();
+  // How many players (not deleted) each Vendor has.
+  const counts = await User.aggregate<{ _id: Types.ObjectId; n: number }>([
+    { $match: { role: "user", deletedAt: null, vendorId: { $in: vendors.map((v) => v._id) } } },
+    { $group: { _id: "$vendorId", n: { $sum: 1 } } },
+  ]);
+  const byVendor = new Map(counts.map((c) => [String(c._id), c.n]));
+  res.json({ vendors: vendors.map((v) => ({ ...publicVendor(v), playerCount: byVendor.get(String(v._id)) ?? 0 })) });
+}
+
+/** Players (any status) still belonging to this Vendor — it can't be deleted / purged while it has any. */
+async function playersOf(vendorId: Types.ObjectId): Promise<number> {
+  return User.countDocuments({ role: "user", vendorId });
+}
+
+const hasPlayersError = (res: Response, n: number) =>
+  res.status(409).json({
+    error: `This vendor still has ${n} player${n === 1 ? "" : "s"}. Move them to another vendor first.`,
+    code: "VENDOR_HAS_PLAYERS",
+  });
+
+/** POST /api/admin/vendors { fullName, username, email?, phone?, password, confirmPassword, permissions[] } */
+export async function createVendor(req: Request, res: Response): Promise<void> {
+  const { fullName, username, email, phone, password, confirmPassword, permissions } = req.body ?? {};
+
+  // The dashboard features this Vendor may use — only known keys (config/vendorPermissions.ts).
+  const perms = cleanVendorPermissions(permissions);
+  if (!perms) return void res.status(400).json({ error: "Unknown permission" });
+
+  const name = checkFullName(fullName);
+  if (!name.ok) return void res.status(400).json({ error: name.error });
+
+  const uname = typeof username === "string" ? username.trim() : "";
+  if (!USERNAME_PATTERN.test(uname)) {
+    return void res
+      .status(400)
+      .json({ error: "Username must be 3–32 characters: letters, numbers, dot, dash or underscore" });
+  }
+
+  const mail = checkEmail(email);
+  if (!mail.ok) return void res.status(400).json({ error: mail.error });
+  const tel = checkPhone(phone);
+  if (!tel.ok) return void res.status(400).json({ error: tel.error });
+
+  if (typeof password !== "string" || password.length < PASSWORD_MIN_LENGTH) {
+    return void res.status(400).json({ error: `Password must be at least ${PASSWORD_MIN_LENGTH} characters` });
+  }
+  if (password.length > 128) return void res.status(400).json({ error: "Password is too long" });
+  if (password !== confirmPassword) return void res.status(400).json({ error: "Passwords don't match" });
+
+  // Unique across every account (players, admins, vendors) — usernames in any letter case.
+  if (await User.exists({ username: new RegExp(`^${escapeRegex(uname)}$`, "i") })) {
+    return void res.status(409).json({ error: "That username is already taken" });
+  }
+  if (mail.value && (await User.exists({ email: mail.value }))) {
+    return void res.status(409).json({ error: "That email is already used by another account" });
+  }
+  if (tel.value && (await User.exists({ phone: tel.value }))) {
+    return void res.status(409).json({ error: "That phone number is already used by another account" });
+  }
+
+  const vendor = await User.create({
+    username: uname,
+    fullName: name.value,
+    email: mail.value,
+    phone: tel.value,
+    passwordHash: await bcrypt.hash(password, 10),
+    // so the admin can see it in the table (same "view password" vault as players)
+    passwordEncrypted: encryptPassword(password),
+    role: "vendor",
+    permissions: perms,
+    balance: 0,
+  });
+
+  res.status(201).json({ vendor: publicVendor(vendor.toObject()) });
+}
+
+/** PATCH /api/admin/vendors/:id { fullName, email?, phone? } — Edit profile. */
+export async function updateVendor(req: Request, res: Response): Promise<void> {
+  const vendor = await findVendor(req.params.id);
+  if (!vendor || vendor.deletedAt) return void notFound(res);
+  const { fullName, email, phone } = req.body ?? {};
+
+  const name = checkFullName(fullName);
+  if (!name.ok) return void res.status(400).json({ error: name.error });
+  const mail = checkEmail(email);
+  if (!mail.ok) return void res.status(400).json({ error: mail.error });
+  const tel = checkPhone(phone);
+  if (!tel.ok) return void res.status(400).json({ error: tel.error });
+
+  if (mail.value && (await User.exists({ email: mail.value, _id: { $ne: vendor._id } }))) {
+    return void res.status(409).json({ error: "That email is already used by another account" });
+  }
+  if (tel.value && (await User.exists({ phone: tel.value, _id: { $ne: vendor._id } }))) {
+    return void res.status(409).json({ error: "That phone number is already used by another account" });
+  }
+
+  vendor.fullName = name.value;
+  vendor.email = mail.value;
+  vendor.phone = tel.value;
+  await vendor.save();
+  res.json({ vendor: publicVendor(vendor.toObject()) });
+}
+
+/** PATCH /api/admin/vendors/:id/permissions { permissions[] } — Edit access. */
+export async function updateVendorPermissions(req: Request, res: Response): Promise<void> {
+  const vendor = await findVendor(req.params.id);
+  if (!vendor || vendor.deletedAt) return void notFound(res);
+  if (!Array.isArray(req.body?.permissions)) return void res.status(400).json({ error: "permissions must be a list" });
+  const perms = cleanVendorPermissions(req.body.permissions);
+  if (!perms) return void res.status(400).json({ error: "Unknown permission" });
+  vendor.permissions = perms;
+  await vendor.save();
+  res.json({ vendor: publicVendor(vendor.toObject()) });
+}
+
+/** POST /api/admin/vendors/:id/reset-password — a new random password, returned once. */
+export async function resetVendorPassword(req: Request, res: Response): Promise<void> {
+  const vendor = await findVendor(req.params.id);
+  if (!vendor || vendor.deletedAt) return void notFound(res);
+  const password = generatePassword();
+  vendor.passwordHash = await bcrypt.hash(password, 10);
+  vendor.passwordEncrypted = encryptPassword(password);
+  await vendor.save();
+  res.json({ credentials: { username: vendor.username, password }, vendor: publicVendor(vendor.toObject()) });
+}
+
+/** PATCH /api/admin/vendors/:id/delete — soft delete: can't log in, moves to the "Deleted" tab. */
+export async function deleteVendor(req: Request, res: Response): Promise<void> {
+  const vendor = await findVendor(req.params.id);
+  if (!vendor) return void notFound(res);
+  const players = await playersOf(vendor._id);
+  if (players > 0) return void hasPlayersError(res, players);
+  if (!vendor.deletedAt) {
+    vendor.deletedAt = new Date();
+    await vendor.save();
+  }
+  res.json({ vendor: publicVendor(vendor.toObject()) });
+}
+
+/** DELETE /api/admin/vendors/:id/purge — removes an already-deleted Vendor from the database for good. */
+export async function purgeVendor(req: Request, res: Response): Promise<void> {
+  const vendor = await findVendor(req.params.id);
+  if (!vendor) return void notFound(res);
+  if (!vendor.deletedAt) return void res.status(400).json({ error: "Delete the vendor first, then purge it" });
+  const players = await playersOf(vendor._id);
+  if (players > 0) return void hasPlayersError(res, players);
+  await User.deleteOne({ _id: vendor._id, role: "vendor" });
+  res.status(204).send();
+}
