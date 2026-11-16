@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import { SpinHistory } from "../../models/SpinHistory";
+import { userIdScope } from "../../middleware/requireStaff";
 
 type Range = "today" | "week" | "month" | "year";
 
@@ -24,7 +25,8 @@ export async function getEarnings(req: Request, res: Response): Promise<void> {
 
   const { start, bucketUnit } = rangeStart(range);
   const gameId = typeof req.query.gameId === "string" && req.query.gameId ? req.query.gameId : undefined;
-  const match: Record<string, unknown> = { createdAt: { $gte: start } };
+  // a Vendor: only its own players' spins
+  const match: Record<string, unknown> = { createdAt: { $gte: start }, ...(await userIdScope(req.staff!)) };
   if (gameId) match.gameId = gameId;
 
   const [series, summaryAgg] = await Promise.all([

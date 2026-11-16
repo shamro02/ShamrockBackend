@@ -1,6 +1,7 @@
 import { Schema, model, Document, Types } from "mongoose";
 
-export type UserRole = "user" | "admin";
+/** user = player · admin = Super Admin (the dashboard) · vendor = created by an admin (Vendor → Add Vendor). */
+export type UserRole = "user" | "admin" | "vendor";
 
 export interface IUser extends Document {
   _id: Types.ObjectId;
@@ -11,8 +12,15 @@ export interface IUser extends Document {
   passwordEncrypted: string | null;
   balance: number;
   role: UserRole;
+  /** Players: the Vendor they belong to (null = none). */
+  vendorId: Types.ObjectId | null;
+  /** Vendors: the dashboard features the admin allowed (config/vendorPermissions.ts). */
+  permissions: string[];
   fullName: string | null;
   phone: string | null;
+  /** Profile picture (dashboard → Profile): a small image as a data URL (256×256, resized in the
+   * browser before upload), or null. */
+  avatar: string | null;
   disabled: boolean;
   deletedAt: Date | null;
   createdAt: Date;
@@ -55,9 +63,14 @@ const userSchema = new Schema<IUser>({
   passwordHash: { type: String, required: true },
   passwordEncrypted: { type: String, default: null, select: false },
   balance: { type: Number, required: true, default: 0 },
-  role: { type: String, enum: ["user", "admin"], required: true, default: "user" },
+  role: { type: String, enum: ["user", "admin", "vendor"], required: true, default: "user" },
+  /** Players: the Vendor they belong to (null = none). */
+  vendorId: { type: Schema.Types.ObjectId, ref: "User", default: null },
+  /** Vendors: the dashboard features the admin allowed (config/vendorPermissions.ts). */
+  permissions: { type: [String], default: [] },
   fullName: { type: String, default: null, trim: true },
   phone: { type: String, default: null, trim: true },
+  avatar: { type: String, default: null },
   disabled: { type: Boolean, required: true, default: false },
   deletedAt: { type: Date, default: null },
   createdAt: { type: Date, default: () => new Date() },
@@ -95,5 +108,7 @@ const userSchema = new Schema<IUser>({
 // ones where it's present-but-null. A partial index that only indexes real strings avoids that.
 userSchema.index({ email: 1 }, { unique: true, partialFilterExpression: { email: { $type: "string" } } });
 userSchema.index({ phone: 1 }, { unique: true, partialFilterExpression: { phone: { $type: "string" } } });
+// a Vendor's players
+userSchema.index({ vendorId: 1 });
 
 export const User = model<IUser>("User", userSchema);
