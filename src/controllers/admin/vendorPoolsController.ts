@@ -1,0 +1,247 @@
+import { Request, Response } from "express";
+import { Types } from "mongoose";
+import { User } from "../../models/User";
+import { SpinHistory } from "../../models/SpinHistory";
+import { FishSession } from "../../models/FishSession";
+import { ClientRtpConfig } from "../../models/ClientRtpConfig";
+import { VendorRtpConfig } from "../../models/VendorRtpConfig";
+import { FishGameConfig } from "../../models/FishGameConfig";
+import { DEFAULT_RTP_PERCENT } from "../../games/FishGame/config";
+import { invalidateVendorAccessCache } from "../../services/vendorAccess";
+
+/**
+ * Vendor → Vendor Pools (Super Admin only): each Vendor's own pool — what its players bet and won,
+ * the house's net and the real RTP so far — overall and per game, for a date range, next to the
+ * RTP the Vendor is set to for each game (its own settings, or the shared ones). Spins carry the
+ * Vendor the player was under when they played (SpinHistory.vendorId, FishSession.vendorId).
+ */
+
+type Range = "today" | "week" | "month" | "all";
+
+function rangeStart(range: Range): Date | null {
+  const now = new Date();
+  switch (range) {
+    case "today":
+      return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    case "week":
+      return new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    case "month":
+      return new Date(now.getFullYear(), now.getMonth() - 1, now.getDate());
+    case "all":
+      return null;
+  }
+}
+
+const round = (n: number) => Math.round(n * 100) / 100;
+
+/** Spin game id → the RTP config it plays on (both Keno games share "keno"). */
+const configIdOf = (gameId: string) => (gameId === "hexa-keno" || gameId === "super-keno-balls" ? "keno" : gameId);
+
+interface Sums {
+  wagered: number;
+  /** Game wins (Player Rewards not included — see `rewards`). */
+  won: number;
+  /** Paid as Player Rewards (the admin's gifts, paid through free spins). */
+  rewards: number;
+  spins: number;
+  players: number;
+}
+
+function finish(s: Sums) {
+  return {
+    wagered: round(s.wagered),
+    won: round(s.won),
+    rewards: round(s.rewards),
+    // The house's net after rewards; the real RTP is the game's own (rewards left out).
+    net: round(s.wagered - s.won - s.rewards),
+    rtpActual: s.wagered > 0 ? round((s.won / s.wagered) * 100) : null,
+    spins: s.spins,
+    players: s.players,
+  };
+}
+
+type ActiveDoc = { config?: unknown; altConfig?: unknown; useAlt?: boolean } | null | undefined;
+function targetOf(doc: ActiveDoc): number | null {
+  if (!doc) return null;
+  const active = (doc.useAlt && doc.altConfig ? doc.altConfig : doc.config) as Record<string, unknown> | null;
+  const t = active?.targetRtpPercent ?? active?.rtpPercent;
+  return typeof t === "number" ? t : null;
+}
+
+export async function getVendorPools(req: Request, res: Response): Promise<void> {
+  const range = (["today", "week", "month", "all"].includes(String(req.query.range)) ? req.query.range : "today") as Range;
+  const start = rangeStart(range);
+  const spinMatch: Record<string, unknown> = start ? { createdAt: { $gte: start } } : {};
+  const fishMatch: Record<string, unknown> = start ? { startedAt: { $gte: start } } : {};
+
+  const [vendors, spinRows, spinPlayers, fishRows, fishPlayers, shared, own, fishShared] = await Promise.all([
+    User.find({ role: "vendor" }).select("username fullName disabled deletedAt blockedGames").sort({ createdAt: -1 }).lean(),
+    SpinHistory.aggregate<{ _id: { v: Types.ObjectId | null; g: string }; wagered: number; won: number; rewards: number; spins: number; players: Types.ObjectId[] }>([
+      { $match: spinMatch },
+      {
+        $group: {
+          _id: { v: { $ifNull: ["$vendorId", null] }, g: "$gameId" },
+          wagered: { $sum: "$betAmount" },
+          won: { $sum: { $cond: [{ $ifNull: ["$rewardId", false] }, 0, "$winAmount"] } },
+          rewards: { $sum: { $cond: [{ $ifNull: ["$rewardId", false] }, "$winAmount", 0] } },
+          spins: { $sum: 1 },
+          players: { $addToSet: "$userId" },
+        },
+      },
+    ]).allowDiskUse(true),
+    SpinHistory.aggregate<{ _id: Types.ObjectId | null; players: Types.ObjectId[] }>([
+      { $match: spinMatch },
+      { $group: { _id: { $ifNull: ["$vendorId", null] }, players: { $addToSet: "$userId" } } },
+    ]).allowDiskUse(true),
+    FishSession.aggregate<{ _id: Types.ObjectId | null; wagered: number; won: number; spins: number; players: Types.ObjectId[] }>([
+      { $match: fishMatch },
+      {
+        $group: {
+          _id: { $ifNull: ["$vendorId", null] },
+          wagered: { $sum: "$wagered" },
+          won: { $sum: "$won" },
+          spins: { $sum: "$hits" },
+          players: { $addToSet: "$userId" },
+        },
+      },
+    ]),
+    FishSession.aggregate<{ _id: Types.ObjectId | null; players: Types.ObjectId[] }>([
+      { $match: fishMatch },
+      { $group: { _id: { $ifNull: ["$vendorId", null] }, players: { $addToSet: "$userId" } } },
+    ]),
+    ClientRtpConfig.find().select("gameId config altConfig useAlt").lean(),
+    VendorRtpConfig.find().select("vendorId gameId config altConfig useAlt").lean(),
+    FishGameConfig.findOne({ gameId: "fish-game" }).select("rtpPercent").lean(),
+  ]);
+
+  const sharedTarget = new Map(shared.map((d) => [d.gameId, targetOf(d)]));
+  sharedTarget.set("fish-game", fishShared?.rtpPercent ?? DEFAULT_RTP_PERCENT);
+  const ownTarget = new Map(own.map((d) => [`${d.vendorId}|${d.gameId}`, targetOf(d)]));
+
+  type GameRow = Sums & { gameId: string };
+  const games = new Map<string, Map<string, GameRow>>(); // vendor key ("" = none) → game → sums
+  const playerSets = new Map<string, Set<string>>();
+  const keyOf = (v: Types.ObjectId | null) => (v ? String(v) : "");
+  const gamesOf = (key: string) => {
+    let m = games.get(key);
+    if (!m) games.set(key, (m = new Map()));
+    return m;
+  };
+  const playersOf = (key: string) => {
+    let s = playerSets.get(key);
+    if (!s) playerSets.set(key, (s = new Set()));
+    return s;
+  };
+
+  for (const r of spinRows) {
+    gamesOf(keyOf(r._id.v)).set(r._id.g, { gameId: r._id.g, wagered: r.wagered, won: r.won, rewards: r.rewards, spins: r.spins, players: r.players.length });
+  }
+  for (const r of fishRows) {
+    gamesOf(keyOf(r._id)).set("fish-game", { gameId: "fish-game", wagered: r.wagered, won: r.won, rewards: 0, spins: r.spins, players: r.players.length });
+  }
+  for (const r of [...spinPlayers, ...fishPlayers]) {
+    const set = playersOf(keyOf(r._id));
+    r.players.forEach((p) => set.add(String(p)));
+  }
+
+  const pool = (key: string) => {
+    const rows = [...(games.get(key)?.values() ?? [])];
+    const totals = rows.reduce<Sums>(
+      (a, g) => ({ wagered: a.wagered + g.wagered, won: a.won + g.won, rewards: a.rewards + g.rewards, spins: a.spins + g.spins, players: 0 }),
+      { wagered: 0, won: 0, rewards: 0, spins: 0, players: 0 }
+    );
+    totals.players = playerSets.get(key)?.size ?? 0;
+    return {
+      totals: finish(totals),
+      games: rows
+        .sort((a, b) => b.wagered - a.wagered)
+        .map((g) => {
+          const configId = configIdOf(g.gameId);
+          const custom = key ? ownTarget.has(`${key}|${configId}`) : false;
+          return {
+            gameId: g.gameId,
+            ...finish(g),
+            custom,
+            targetRtpPercent: (custom ? ownTarget.get(`${key}|${configId}`) : sharedTarget.get(configId)) ?? null,
+          };
+        }),
+    };
+  };
+
+  const vendorRows = vendors
+    // a deleted Vendor only shows if its players played in the range
+    .filter((v) => !v.deletedAt || games.has(String(v._id)))
+    .map((v) => ({
+      vendorId: String(v._id),
+      username: v.username,
+      fullName: v.fullName ?? null,
+      disabled: Boolean(v.disabled),
+      deleted: Boolean(v.deletedAt),
+      blockedGames: v.blockedGames ?? [],
+      customRtpGames: own.filter((d) => String(d.vendorId) === String(v._id)).map((d) => d.gameId),
+      ...pool(String(v._id)),
+    }));
+
+  const all = [...games.keys()].reduce<Sums>(
+    (a, key) => {
+      for (const g of games.get(key)!.values()) {
+        a.wagered += g.wagered;
+        a.won += g.won;
+        a.rewards += g.rewards;
+        a.spins += g.spins;
+      }
+      return a;
+    },
+    { wagered: 0, won: 0, rewards: 0, spins: 0, players: 0 }
+  );
+  all.players = new Set([...playerSets.values()].flatMap((s) => [...s])).size;
+
+  res.json({
+    range,
+    vendors: vendorRows,
+    unassigned: games.has("") ? pool("") : null,
+    totals: finish(all),
+  });
+}
+
+/** The games switched off for a Vendor's players (empty = all allowed). */
+export async function getVendorGames(req: Request, res: Response): Promise<void> {
+  if (!Types.ObjectId.isValid(req.params.id)) {
+    res.status(400).json({ error: "Invalid vendor id" });
+    return;
+  }
+  const vendor = await User.findOne({ _id: req.params.id, role: "vendor" }).select("blockedGames").lean();
+  if (!vendor) {
+    res.status(404).json({ error: "Vendor not found" });
+    return;
+  }
+  res.json({ blockedGames: vendor.blockedGames ?? [] });
+}
+
+const GAME_ID = /^[a-z0-9-]{1,64}$/;
+
+/** Body: { blockedGames: string[] } — replaces the Vendor's list. */
+export async function updateVendorGames(req: Request, res: Response): Promise<void> {
+  if (!Types.ObjectId.isValid(req.params.id)) {
+    res.status(400).json({ error: "Invalid vendor id" });
+    return;
+  }
+  const list = req.body?.blockedGames;
+  if (!Array.isArray(list) || list.length > 200 || !list.every((g) => typeof g === "string" && GAME_ID.test(g))) {
+    res.status(400).json({ error: "blockedGames must be a list of game ids" });
+    return;
+  }
+  const vendor = await User.findOneAndUpdate(
+    { _id: req.params.id, role: "vendor", deletedAt: null },
+    { $set: { blockedGames: [...new Set(list as string[])] } },
+    { new: true }
+  )
+    .select("blockedGames")
+    .lean();
+  if (!vendor) {
+    res.status(404).json({ error: "Vendor not found" });
+    return;
+  }
+  invalidateVendorAccessCache(String(vendor._id));
+  res.json({ blockedGames: vendor.blockedGames ?? [] });
+}

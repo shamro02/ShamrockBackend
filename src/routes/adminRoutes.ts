@@ -6,6 +6,7 @@ import { streamEvents, getSseTicket } from "../controllers/admin/feedController"
 import { getProfile, updateProfile, updateAvatar, removeAvatar } from "../controllers/admin/profileController";
 import usersRoutes from "./admin/users";
 import vendorsRoutes from "./admin/vendors";
+import playerRewardsRoutes from "./admin/playerRewards";
 import balanceReportRoutes from "./admin/balanceReport";
 import forcedOutcomesRoutes from "./admin/forcedOutcomes";
 import gameSettingsRoutes from "./admin/gameSettings";
@@ -42,6 +43,7 @@ router.delete("/profile/avatar", asyncHandler(removeAvatar));
 // players: per-action permissions in routes/admin/users.ts
 router.use("/users", usersRoutes);
 router.use("/vendors", requireAdminStaff, vendorsRoutes);
+router.use("/player-rewards", requireAdminStaff, playerRewardsRoutes);
 router.use("/stats", requireAccess("overview.view"), statsRoutes);
 router.use("/earnings", requireAccess("earnings.view"), earningsRoutes);
 router.use("/balance-report", requireAccess("balance_report.view"), balanceReportRoutes);

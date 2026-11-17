@@ -1,0 +1,110 @@
+import { Request, Response } from "express";
+import { Types } from "mongoose";
+import { PlayerReward } from "../../models/PlayerReward";
+import { User } from "../../models/User";
+import { REWARD_GAMES } from "../../services/playerRewards";
+
+/**
+ * Player Rewards (Super Admin only — mounted behind requireAdminStaff): give a player a one-time
+ * reward that the game pays as a free spins round on their very next spin (any game in
+ * REWARD_GAMES); its symbol wins add up to exactly the amount. No expiry; can be cancelled while
+ * still pending.
+ */
+
+const MAX_REWARD = 100_000;
+const cents = (n: number) => Math.round(n * 100) / 100;
+
+function toRow(r: {
+  _id: unknown;
+  userId: unknown;
+  amount: number;
+  paid: number;
+  note: string | null;
+  status: string;
+  gameId: string | null;
+  createdAt: Date;
+  claimedAt: Date | null;
+  paidAt: Date | null;
+  cancelledAt: Date | null;
+}) {
+  const user = r.userId as { _id: unknown; username?: string } | null;
+  return {
+    id: String(r._id),
+    userId: user ? String(user._id) : null,
+    username: user?.username ?? "(deleted player)",
+    amount: r.amount,
+    paid: r.paid,
+    note: r.note,
+    status: r.status,
+    gameId: r.gameId,
+    createdAt: r.createdAt,
+    claimedAt: r.claimedAt,
+    paidAt: r.paidAt,
+    cancelledAt: r.cancelledAt,
+  };
+}
+
+export async function listPlayerRewards(req: Request, res: Response): Promise<void> {
+  const status = String(req.query.status ?? "all");
+  const filter: Record<string, unknown> = {};
+  if (["pending", "active", "paid", "cancelled"].includes(status)) filter.status = status;
+  if (typeof req.query.userId === "string" && Types.ObjectId.isValid(req.query.userId)) filter.userId = req.query.userId;
+  const rows = await PlayerReward.find(filter)
+    .sort({ createdAt: -1 })
+    .limit(500)
+    .populate("userId", "username")
+    .lean();
+  res.json({ rewards: rows.map((r) => toRow(r as never)), games: [...REWARD_GAMES] });
+}
+
+/** Body: { userId, amount, note? } — amount in money (e.g. 25 = $25.00). */
+export async function createPlayerReward(req: Request, res: Response): Promise<void> {
+  const { userId, note } = req.body ?? {};
+  const amount = cents(Number(req.body?.amount));
+  if (typeof userId !== "string" || !Types.ObjectId.isValid(userId)) {
+    res.status(400).json({ error: "Pick a player" });
+    return;
+  }
+  if (!Number.isFinite(amount) || amount < 0.01 || amount > MAX_REWARD) {
+    res.status(400).json({ error: `Amount must be between 0.01 and ${MAX_REWARD.toLocaleString()}` });
+    return;
+  }
+  if (note !== undefined && note !== null && (typeof note !== "string" || note.length > 200)) {
+    res.status(400).json({ error: "Note must be at most 200 characters" });
+    return;
+  }
+  const player = await User.findOne({ _id: userId, role: "user", deletedAt: null }).select("vendorId username").lean();
+  if (!player) {
+    res.status(404).json({ error: "Player not found" });
+    return;
+  }
+  const reward = await PlayerReward.create({
+    userId: player._id,
+    vendorId: player.vendorId ?? null,
+    amount,
+    note: typeof note === "string" && note.trim() ? note.trim() : null,
+    createdBy: req.userId,
+  });
+  const row = await PlayerReward.findById(reward._id).populate("userId", "username").lean();
+  res.status(201).json({ reward: toRow(row as never) });
+}
+
+/** Only a reward that hasn't started paying can be cancelled. */
+export async function cancelPlayerReward(req: Request, res: Response): Promise<void> {
+  if (!Types.ObjectId.isValid(req.params.id)) {
+    res.status(400).json({ error: "Invalid reward id" });
+    return;
+  }
+  const reward = await PlayerReward.findOneAndUpdate(
+    { _id: req.params.id, status: "pending" },
+    { $set: { status: "cancelled", cancelledAt: new Date() } },
+    { new: true }
+  )
+    .populate("userId", "username")
+    .lean();
+  if (!reward) {
+    res.status(400).json({ error: "Only a reward that hasn't been used yet can be cancelled" });
+    return;
+  }
+  res.json({ reward: toRow(reward as never) });
+}

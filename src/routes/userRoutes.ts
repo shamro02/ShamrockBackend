@@ -2,12 +2,36 @@ import { Router } from "express";
 import { getBalance, getSpinHistory, getBalanceHistory, claimDemoCredits } from "../controllers/userController";
 import { collectDailyBonus, getDailyBonus, pickDailyBonusBox } from "../controllers/dailyBonusController";
 import { requireAuth } from "../middleware/requireAuth";
+import { playerBlockedGames } from "../services/vendorAccess";
+import { claimReward, hasOpenReward } from "../services/playerRewards";
 import { asyncHandler } from "../utils/asyncHandler";
 
 const router = Router();
 
 router.use(requireAuth);
 router.get("/balance", asyncHandler(getBalance));
+/** Player Rewards: whether one is waiting (the game asks now and then), and — on the spin that
+ * starts the reward round — claiming it for a game (returns what's left to pay). */
+router.get(
+  "/reward",
+  asyncHandler(async (req, res) => {
+    res.json({ waiting: await hasOpenReward(req.userId!) });
+  })
+);
+router.post(
+  "/reward/claim",
+  asyncHandler(async (req, res) => {
+    const gameId = typeof req.body?.gameId === "string" ? req.body.gameId : "";
+    res.json({ reward: await claimReward(req.userId!, gameId) });
+  })
+);
+/** Games switched off for this player by the admin (their Vendor's list) — the lobby hides them. */
+router.get(
+  "/blocked-games",
+  asyncHandler(async (req, res) => {
+    res.json({ blockedGames: await playerBlockedGames(req.userId!) });
+  })
+);
 router.get("/spin-history", asyncHandler(getSpinHistory));
 router.get("/balance-history", asyncHandler(getBalanceHistory));
 router.post("/demo-credits", asyncHandler(claimDemoCredits));

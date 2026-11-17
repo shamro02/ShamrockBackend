@@ -1,6 +1,8 @@
 import { requireAuth } from "../middleware/requireAuth";
 import { asyncHandler } from "../utils/asyncHandler";
 import { ClientRtpConfig } from "../models/ClientRtpConfig";
+import { VendorRtpConfig } from "../models/VendorRtpConfig";
+import { gameAccessGuard, isGameBlockedForPlayer, playerVendorId } from "../services/vendorAccess";
 import { SERVER_RTP_CONFIG_GAMES } from "./admin/rtpConfig";
 import { Router, Request, Response } from "express";
 import shamrockSpinRoutes from "../games/ShamrockSpin/routes";
@@ -29,6 +31,8 @@ import theFinerThingRoutes from "../games/TheFinerThing/routes";
 import { theFinerThingMeta } from "../games/TheFinerThing/meta";
 import president45Routes from "../games/President45/routes";
 import { president45Meta } from "../games/President45/meta";
+import crazy7Routes from "../games/Crazy7/routes";
+import { crazy7Meta } from "../games/Crazy7/meta";
 import rubberDuckRoutes from "../games/RubberDuck/routes";
 import { rubberDuckMeta } from "../games/RubberDuck/meta";
 import topDollarRoutes from "../games/TopDollar/routes";
@@ -59,6 +63,7 @@ const games = [
   { meta: lifeOfLuxuryMeta, router: lifeOfLuxuryRoutes },
   { meta: theFinerThingMeta, router: theFinerThingRoutes },
   { meta: president45Meta, router: president45Routes },
+  { meta: crazy7Meta, router: crazy7Routes },
   { meta: rubberDuckMeta, router: rubberDuckRoutes },
   { meta: topDollarMeta, router: topDollarRoutes },
   { meta: gemsDeluxeMeta, router: gemsDeluxeRoutes },
@@ -87,15 +92,23 @@ router.get(
       res.status(404).json({ error: "This game's RTP config isn't stored on the server" });
       return;
     }
-    const doc = await ClientRtpConfig.findOne({ gameId }).lean();
-    // The table the admin has switched on: table 2 when the toggle is on (and it's saved), else table 1.
+    if (await isGameBlockedForPlayer(req.userId!, gameId)) {
+      res.status(403).json({ error: "This game isn't available for your account", code: "GAME_BLOCKED" });
+      return;
+    }
+    // The player's Vendor's own settings for the game when the admin gave it some, else the shared ones.
+    const vendorId = await playerVendorId(req.userId!);
+    const own = vendorId ? await VendorRtpConfig.findOne({ vendorId, gameId }).lean() : null;
+    const doc = own ?? (await ClientRtpConfig.findOne({ gameId }).lean());
+    // The table switched on: table 2 when the toggle is on (and it's saved), else table 1.
     const active = doc?.useAlt && doc.altConfig ? doc.altConfig : doc?.config ?? null;
     res.json({ config: active, updatedAt: doc?.updatedAt ?? null });
   })
 );
 
 for (const game of games) {
-  router.use(`/${game.meta.id}`, game.router);
+  // A game the player's Vendor has switched off answers 403 (lobby card hidden too — see lobby).
+  router.use(`/${game.meta.id}`, gameAccessGuard(game.meta.id), game.router);
 }
 
 export default router;

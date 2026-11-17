@@ -4,6 +4,7 @@ import { asyncHandler } from "../../utils/asyncHandler";
 import { FishSession, IFishSession } from "../../models/FishSession";
 import { BET_LEVELS, MAX_HITS_PER_BATCH, SESSION_TIMEOUT_MS } from "./config";
 import { getFishConfig } from "./engine";
+import { playerVendorId, tokenUserId } from "../../services/vendorAccess";
 import { fishGameMeta } from "./meta";
 import {
   closeSession,
@@ -52,8 +53,10 @@ function sessionSummary(session: IFishSession) {
 
 router.get(
   "/config",
-  asyncHandler(async (_req: Request, res: Response) => {
-    const config = await getFishConfig();
+  asyncHandler(async (req: Request, res: Response) => {
+    // Signed in: the multipliers of the player's Vendor (its own fish settings, or the shared ones).
+    const userId = tokenUserId(req);
+    const config = await getFishConfig(userId ? await playerVendorId(userId) : null);
     res.json({
       meta: fishGameMeta,
       betLevels: BET_LEVELS,
