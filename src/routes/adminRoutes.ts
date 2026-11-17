@@ -4,6 +4,7 @@ import { requireStaff, requireAccess, requireAdminStaff } from "../middleware/re
 import { asyncHandler } from "../utils/asyncHandler";
 import { streamEvents, getSseTicket } from "../controllers/admin/feedController";
 import { getProfile, updateProfile, updateAvatar, removeAvatar } from "../controllers/admin/profileController";
+import { getAdminSiteProtection, updateSiteProtection } from "../controllers/siteProtectionController";
 import usersRoutes from "./admin/users";
 import vendorsRoutes from "./admin/vendors";
 import playerRewardsRoutes from "./admin/playerRewards";
@@ -43,6 +44,9 @@ router.delete("/profile/avatar", asyncHandler(removeAvatar));
 // players: per-action permissions in routes/admin/users.ts
 router.use("/users", usersRoutes);
 router.use("/vendors", requireAdminStaff, vendorsRoutes);
+// the Overview page's "Inspect lock" switch (home page + games) — Super Admin only
+router.get("/site-protection", requireAdminStaff, asyncHandler(getAdminSiteProtection));
+router.put("/site-protection", requireAdminStaff, asyncHandler(updateSiteProtection));
 router.use("/player-rewards", requireAdminStaff, playerRewardsRoutes);
 router.use("/stats", requireAccess("overview.view"), statsRoutes);
 router.use("/earnings", requireAccess("earnings.view"), earningsRoutes);

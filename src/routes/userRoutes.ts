@@ -2,6 +2,7 @@ import { Router } from "express";
 import { getBalance, getSpinHistory, getBalanceHistory, claimDemoCredits } from "../controllers/userController";
 import { collectDailyBonus, getDailyBonus, pickDailyBonusBox } from "../controllers/dailyBonusController";
 import { requireAuth } from "../middleware/requireAuth";
+import { getFavorites, setFavorite } from "../controllers/favoritesController";
 import { playerBlockedGames } from "../services/vendorAccess";
 import { claimReward, hasOpenReward } from "../services/playerRewards";
 import { asyncHandler } from "../utils/asyncHandler";
@@ -32,6 +33,9 @@ router.get(
     res.json({ blockedGames: await playerBlockedGames(req.userId!) });
   })
 );
+/** Favourite games (♥ on the home page cards; the footer's "Favorites" shows only these). */
+router.get("/favorites", asyncHandler(getFavorites));
+router.put("/favorites/:gameId", asyncHandler(setFavorite));
 router.get("/spin-history", asyncHandler(getSpinHistory));
 router.get("/balance-history", asyncHandler(getBalanceHistory));
 router.post("/demo-credits", asyncHandler(claimDemoCredits));

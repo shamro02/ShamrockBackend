@@ -19,6 +19,8 @@ export interface IUser extends Document {
   /** Vendors: games the admin has switched off for this Vendor's players (game ids, e.g.
    * "crazy-7"). Empty = every game allowed — so a new game is on for everyone by default. */
   blockedGames: string[];
+  /** Players: the games they marked as favourite (♥ on the home page cards), as game ids. */
+  favoriteGames: string[];
   fullName: string | null;
   phone: string | null;
   /** Profile picture (dashboard → Profile): a small image as a data URL (256×256, resized in the
@@ -72,6 +74,7 @@ const userSchema = new Schema<IUser>({
   /** Vendors: the dashboard features the admin allowed (config/vendorPermissions.ts). */
   permissions: { type: [String], default: [] },
   blockedGames: { type: [String], default: [] },
+  favoriteGames: { type: [String], default: [] },
   fullName: { type: String, default: null, trim: true },
   phone: { type: String, default: null, trim: true },
   avatar: { type: String, default: null },
