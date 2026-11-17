@@ -4,6 +4,7 @@ import { FishSession, FishSessionCloseReason, IFishSession } from "../../models/
 import { emitSpinEvent } from "../../realtime/eventBus";
 import { BET_LEVELS, SESSION_SWEEP_INTERVAL_MS, SESSION_TIMEOUT_MS } from "./config";
 import { getCachedFishConfig, rollKill } from "./engine";
+import { playerVendorId } from "../../services/vendorAccess";
 import { fishGameMeta } from "./meta";
 
 export interface HitInput {
@@ -36,7 +37,7 @@ export async function startSession(userId: string): Promise<IFishSession> {
   const stillOpen = await FishSession.find({ userId, status: "active" });
   await Promise.all(stillOpen.map((s) => closeSession(s, "replaced")));
 
-  return FishSession.create({ userId, gameId: fishGameMeta.id, startBalance: user.balance });
+  return FishSession.create({ userId, vendorId: await playerVendorId(userId), gameId: fishGameMeta.id, startBalance: user.balance });
 }
 
 /** Finalizes a session with the player's balance at that moment. No-op if already closed. */
@@ -93,7 +94,8 @@ export async function processBatch(
     return { results: [], balance: user?.balance ?? 0 };
   }
 
-  const config = await getCachedFishConfig();
+  // The odds of the player's Vendor (its own fish settings, or the shared ones).
+  const config = await getCachedFishConfig(session.vendorId ?? (await playerVendorId(session.userId)));
   const speciesById = new Map(config.species.map((s) => [s.id, s]));
 
   // Retried once: the conditional balance update below fails if the balance changed between

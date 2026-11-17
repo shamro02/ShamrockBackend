@@ -1,0 +1,56 @@
+import { Schema, model, Document, Types } from "mongoose";
+
+/**
+ * pending   → created by the Super Admin, waiting for the player's next spin (no expiry).
+ * active    → a game has started paying it as a free spins round (claimed); `paid` grows with each
+ *             reward spin. A round cut short (page reload) is finished on the next claim.
+ * paid      → the player has received the whole amount.
+ * cancelled → cancelled by the Super Admin before it was used.
+ */
+export type PlayerRewardStatus = "pending" | "active" | "paid" | "cancelled";
+
+/**
+ * A one-time reward the Super Admin gives a player: on the player's very next spin (in any game that
+ * supports rewards) free spins land, and their symbol wins add up to exactly `amount` (money, not x
+ * of the bet). The server credits reward spins only up to `amount` (services/playerRewards.ts).
+ */
+export interface IPlayerReward extends Document {
+  _id: Types.ObjectId;
+  userId: Types.ObjectId;
+  /** The player's Vendor when the reward was made (Vendor Pools: "Rewards"). */
+  vendorId: Types.ObjectId | null;
+  amount: number;
+  /** Credited so far. */
+  paid: number;
+  note: string | null;
+  status: PlayerRewardStatus;
+  /** The game that paid (or is paying) it. */
+  gameId: string | null;
+  createdBy: Types.ObjectId;
+  claimedAt: Date | null;
+  paidAt: Date | null;
+  cancelledAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const playerRewardSchema = new Schema<IPlayerReward>(
+  {
+    userId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    vendorId: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    amount: { type: Number, required: true },
+    paid: { type: Number, required: true, default: 0 },
+    note: { type: String, default: null, trim: true, maxlength: 200 },
+    status: { type: String, enum: ["pending", "active", "paid", "cancelled"], required: true, default: "pending" },
+    gameId: { type: String, default: null },
+    createdBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    claimedAt: { type: Date, default: null },
+    paidAt: { type: Date, default: null },
+    cancelledAt: { type: Date, default: null },
+  },
+  { timestamps: true }
+);
+
+playerRewardSchema.index({ userId: 1, status: 1, createdAt: 1 });
+
+export const PlayerReward = model<IPlayerReward>("PlayerReward", playerRewardSchema);

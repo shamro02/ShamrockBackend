@@ -20,6 +20,8 @@ export interface FishSpeciesTotals {
  */
 export interface IFishSession extends Document {
   userId: Types.ObjectId;
+  /** The player's Vendor when the visit started (null = none) — its pool and its fish settings. */
+  vendorId: Types.ObjectId | null;
   gameId: string;
   status: FishSessionStatus;
   closeReason: FishSessionCloseReason | null;
@@ -38,6 +40,7 @@ export interface IFishSession extends Document {
 
 const fishSessionSchema = new Schema<IFishSession>({
   userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+  vendorId: { type: Schema.Types.ObjectId, ref: "User", default: undefined },
   gameId: { type: String, required: true },
   status: { type: String, enum: ["active", "closed"], required: true, default: "active" },
   closeReason: { type: String, enum: ["exit", "idle", "timeout", "replaced", null], default: null },
@@ -54,6 +57,7 @@ const fishSessionSchema = new Schema<IFishSession>({
 });
 
 fishSessionSchema.index({ userId: 1, status: 1 });
+fishSessionSchema.index({ vendorId: 1, startedAt: -1 });
 fishSessionSchema.index({ status: 1, lastActivityAt: 1 });
 
 export const FishSession = model<IFishSession>("FishSession", fishSessionSchema);

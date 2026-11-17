@@ -2,6 +2,7 @@ import { Router, Request, Response } from "express";
 import { SpinHistory } from "../../models/SpinHistory";
 import { User } from "../../models/User";
 import { applySpinToBalance } from "../../services/spinBalance";
+import { creditRewardSpin } from "../../services/playerRewards";
 import { requireAuth } from "../../middleware/requireAuth";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { emitSpinEvent } from "../../realtime/eventBus";
@@ -23,7 +24,7 @@ router.post(
   "/spin-log",
   requireAuth,
   asyncHandler(async (req: Request, res: Response) => {
-    const { betAmount, winAmount, reelSymbols, balanceAfter, tier } = req.body ?? {};
+    const { betAmount, winAmount, reelSymbols, balanceAfter, tier, rewardId } = req.body ?? {};
 
     if (!Number.isFinite(betAmount) || betAmount < 0) {
       res.status(400).json({ error: "betAmount must be a non-negative number" });
@@ -50,9 +51,36 @@ router.post(
       return;
     }
 
+    // A reward round's free spin (an admin's Player Reward): the server credits it, never more than
+
+    // what's left of that reward (services/playerRewards.ts).
+
+    let creditedWin: number = winAmount;
+
+    let rewardRef: unknown = null;
+
+    if (rewardId !== undefined && rewardId !== null) {
+
+      const reward = await creditRewardSpin(req.userId!, rewardId, winAmount);
+
+      if (!reward) {
+
+        res.status(400).json({ error: "Not a valid reward spin" });
+
+        return;
+
+      }
+
+      creditedWin = reward.win;
+
+      rewardRef = reward.rewardId;
+
+    }
+
+
     // Persist the spin to the player's stored balance (-bet +win) — the server's balance is what
     // every page load, refresh and the account page read, so it must follow every spin.
-    const serverBalance = await applySpinToBalance(req.userId!, betAmount, winAmount);
+    const serverBalance = await applySpinToBalance(req.userId!, betAmount, creditedWin);
     if (serverBalance === null) {
       res.status(404).json({ error: "User not found" });
       return;
@@ -62,7 +90,8 @@ router.post(
       userId: req.userId,
       gameId: lifeOfLuxuryMeta.id,
       betAmount,
-      winAmount,
+      winAmount: creditedWin,
+      rewardId: rewardRef,
       reelSymbols,
       balanceAfter: serverBalance,
       tier: (tier ?? null) as WinTierName | null,
@@ -79,7 +108,7 @@ router.post(
         username: user.username,
         gameId: lifeOfLuxuryMeta.id,
         bet: betAmount,
-        winAmount,
+        winAmount: creditedWin,
         tier: (tier ?? null) as WinTierName | null,
         forced: false,
         balanceAfter: serverBalance,

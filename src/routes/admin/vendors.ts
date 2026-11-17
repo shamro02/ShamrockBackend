@@ -10,12 +10,16 @@ import {
   purgeVendor,
 } from "../../controllers/admin/vendorsController";
 import { getVendorReport } from "../../controllers/admin/vendorReportController";
+import { getVendorPools, getVendorGames, updateVendorGames } from "../../controllers/admin/vendorPoolsController";
 
 /** Vendors — mounted under /api/admin behind requireAdminStaff, so admin-only. */
 const router = Router();
 
 router.get("/", asyncHandler(listVendors));
 router.get("/report", asyncHandler(getVendorReport));
+router.get("/pools", asyncHandler(getVendorPools));
+router.get("/:id/games", asyncHandler(getVendorGames));
+router.put("/:id/games", asyncHandler(updateVendorGames));
 router.post("/", asyncHandler(createVendor));
 router.patch("/:id", asyncHandler(updateVendor));
 router.patch("/:id/permissions", asyncHandler(updateVendorPermissions));

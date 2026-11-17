@@ -2,7 +2,9 @@ import { Request, Response } from "express";
 import { FishGameConfig } from "../../models/FishGameConfig";
 import { FishSession } from "../../models/FishSession";
 import { userIdScope } from "../../middleware/requireStaff";
-import { getFishConfig, invalidateFishConfigCache } from "../../games/FishGame/engine";
+import { getFishConfig, getVendorOwnFishSettings, invalidateFishConfigCache } from "../../games/FishGame/engine";
+import { VendorRtpConfig } from "../../models/VendorRtpConfig";
+import { vendorParam } from "../../routes/admin/rtpConfig";
 import { fishGameMeta } from "../../games/FishGame/meta";
 import {
   FISH_SPECIES,
@@ -21,11 +23,31 @@ function limits() {
   };
 }
 
-export async function getFishGameConfig(_req: Request, res: Response): Promise<void> {
-  res.json({ ...(await getFishConfig()), limits: limits() });
+/** `?vendorId=` (Super Admin only): that Vendor's own fish settings — or, when it has none yet, the
+ * shared ones (custom: false). */
+export async function getFishGameConfig(req: Request, res: Response): Promise<void> {
+  const vendorId = await vendorParam(req, res);
+  if (vendorId === false) return;
+  const custom = vendorId ? Boolean(await getVendorOwnFishSettings(vendorId)) : false;
+  res.json({ ...(await getFishConfig(vendorId)), custom, limits: limits() });
+}
+
+/** "Back to default" for a Vendor (?vendorId required): deletes its own fish settings. */
+export async function resetVendorFishGameConfig(req: Request, res: Response): Promise<void> {
+  const vendorId = await vendorParam(req, res);
+  if (vendorId === false) return;
+  if (!vendorId) {
+    res.status(400).json({ error: "vendorId is required" });
+    return;
+  }
+  await VendorRtpConfig.deleteOne({ vendorId, gameId: fishGameMeta.id });
+  invalidateFishConfigCache();
+  res.json({ ...(await getFishConfig(null)), custom: false, limits: limits() });
 }
 
 export async function updateFishGameConfig(req: Request, res: Response): Promise<void> {
+  const vendorId = await vendorParam(req, res);
+  if (vendorId === false) return;
   const rtpPercent = Number(req.body?.rtpPercent);
   if (!Number.isFinite(rtpPercent) || rtpPercent < MIN_RTP_PERCENT || rtpPercent > MAX_RTP_PERCENT) {
     res.status(400).json({ error: `rtpPercent must be between ${MIN_RTP_PERCENT} and ${MAX_RTP_PERCENT}` });
@@ -52,14 +74,22 @@ export async function updateFishGameConfig(req: Request, res: Response): Promise
     speciesMultipliers[id] = multiplier;
   }
 
-  await FishGameConfig.findOneAndUpdate(
-    { gameId: fishGameMeta.id },
-    { $set: { rtpPercent, speciesMultipliers } },
-    { upsert: true }
-  );
+  if (vendorId) {
+    await VendorRtpConfig.findOneAndUpdate(
+      { vendorId, gameId: fishGameMeta.id },
+      { $set: { config: { rtpPercent, speciesMultipliers }, updatedBy: req.userId ? String(req.userId) : null } },
+      { upsert: true, setDefaultsOnInsert: true }
+    );
+  } else {
+    await FishGameConfig.findOneAndUpdate(
+      { gameId: fishGameMeta.id },
+      { $set: { rtpPercent, speciesMultipliers } },
+      { upsert: true }
+    );
+  }
   invalidateFishConfigCache();
 
-  res.json({ ...(await getFishConfig()), limits: limits() });
+  res.json({ ...(await getFishConfig(vendorId)), custom: Boolean(vendorId), limits: limits() });
 }
 
 type Range = "today" | "week" | "month" | "all";
