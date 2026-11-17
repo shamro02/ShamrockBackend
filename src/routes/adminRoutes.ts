@@ -5,6 +5,7 @@ import { asyncHandler } from "../utils/asyncHandler";
 import { streamEvents, getSseTicket } from "../controllers/admin/feedController";
 import { getProfile, updateProfile, updateAvatar, removeAvatar } from "../controllers/admin/profileController";
 import { getAdminSiteProtection, updateSiteProtection } from "../controllers/siteProtectionController";
+import { resetAllData } from "../controllers/admin/dataResetController";
 import usersRoutes from "./admin/users";
 import vendorsRoutes from "./admin/vendors";
 import playerRewardsRoutes from "./admin/playerRewards";
@@ -47,6 +48,9 @@ router.use("/vendors", requireAdminStaff, vendorsRoutes);
 // the Overview page's "Inspect lock" switch (home page + games) — Super Admin only
 router.get("/site-protection", requireAdminStaff, asyncHandler(getAdminSiteProtection));
 router.put("/site-protection", requireAdminStaff, asyncHandler(updateSiteProtection));
+// Overview → Danger zone: every balance / history back to 0 (accounts kept) — Super Admin only,
+// needs "RESET" + the admin's password again (dataResetController)
+router.post("/reset-data", requireAdminStaff, asyncHandler(resetAllData));
 router.use("/player-rewards", requireAdminStaff, playerRewardsRoutes);
 router.use("/stats", requireAccess("overview.view"), statsRoutes);
 router.use("/earnings", requireAccess("earnings.view"), earningsRoutes);
