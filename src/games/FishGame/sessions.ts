@@ -157,22 +157,30 @@ export async function processBatch(
       inc[`species.${id}.wagered`] = t.wagered;
       inc[`species.${id}.won`] = t.won;
     }
-    await FishSession.updateOne({ _id: session._id }, { $inc: inc, $set: { lastActivityAt: now } });
+    const visit = await FishSession.findOneAndUpdate(
+      { _id: session._id },
+      { $inc: inc, $set: { lastActivityAt: now } },
+      { new: true }
+    )
+      .select("hits wagered won")
+      .lean();
 
-    // One live-feed event per batch with catches (not per hit) keeps the admin feed readable.
-    if (inc.kills > 0) {
-      emitSpinEvent({
-        userId: String(session.userId),
-        username: user.username,
-        gameId: fishGameMeta.id,
-        bet: inc.wagered,
-        winAmount: inc.won,
-        tier: null,
-        forced: false,
-        balanceAfter: updated.balance,
-        createdAt: now.toISOString(),
-      });
-    }
+    // Live Feed: one row per visit — every batch sends the visit's running totals (same sessionId),
+    // and the feed updates that row in place, so misses show too without flooding the feed.
+    emitSpinEvent({
+      kind: "fish",
+      sessionId: String(session._id),
+      shots: visit?.hits ?? inc.hits,
+      userId: String(session.userId),
+      username: user.username,
+      gameId: fishGameMeta.id,
+      bet: visit?.wagered ?? inc.wagered,
+      winAmount: visit?.won ?? inc.won,
+      tier: null,
+      forced: false,
+      balanceAfter: updated.balance,
+      createdAt: now.toISOString(),
+    });
 
     return { results, balance: updated.balance };
   }

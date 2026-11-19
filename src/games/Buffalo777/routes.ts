@@ -113,6 +113,7 @@ router.post(
         forced: false,
         balanceAfter: serverBalance,
         createdAt: spinDoc.createdAt.toISOString(),
+        rewardId: rewardRef ? String(rewardRef) : null,
       });
     }
 

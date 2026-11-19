@@ -12,6 +12,20 @@ export interface WinTier {
   minAmount: number;
 }
 
+/**
+ * The Live Feed's tier for a paid spin, the same for every game: BIG WIN from 15x the bet, MEGA WIN
+ * from 35x. ("JACKPOT" is kept for real jackpot payouts.) Null for a free spin (no bet) or a smaller
+ * win — or when the game already reported its own tier.
+ */
+export const FEED_BIG_WIN_X = 15;
+export const FEED_MEGA_WIN_X = 35;
+export function feedTier(bet: number, win: number, reported: string | null = null): WinTierName | null {
+  if (reported === "BIG WIN" || reported === "MEGA WIN" || reported === "JACKPOT") return reported;
+  if (!(bet > 0) || !(win > 0)) return null;
+  const x = win / bet;
+  return x >= FEED_MEGA_WIN_X ? "MEGA WIN" : x >= FEED_BIG_WIN_X ? "BIG WIN" : null;
+}
+
 /** Looks up the celebration tier for a spin's credited amount against a game's own thresholds. */
 export function getWinTier(tiers: WinTier[], amount: number): WinTierName | null {
   for (const tier of tiers) {

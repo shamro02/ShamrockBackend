@@ -1,6 +1,7 @@
 import { Schema, model, Document, Types } from "mongoose";
 import { recordPoolBet } from "../services/jackpot";
 import { playerVendorId } from "../services/vendorAccess";
+import { feedTier } from "../gameTiers";
 
 export interface ISpinHistory extends Document {
   userId: Types.ObjectId;
@@ -46,6 +47,8 @@ spinHistorySchema.pre("save", async function () {
   if (this.isNew && this.vendorId === undefined) {
     this.vendorId = await playerVendorId(this.userId);
   }
+  // Big / Mega win label for the Live Feed (paid spins), the same rule for every game.
+  if (this.isNew) this.tier = feedTier(this.betAmount, this.winAmount, this.tier);
 });
 spinHistorySchema.post("save", function (doc) {
   if (!doc.$locals.isNewSpin) return;

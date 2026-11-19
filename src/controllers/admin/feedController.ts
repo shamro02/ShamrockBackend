@@ -1,5 +1,8 @@
 import { Request, Response } from "express";
 import { SpinHistory } from "../../models/SpinHistory";
+import { FishSession } from "../../models/FishSession";
+import { JackpotHit } from "../../models/JackpotHit";
+import { JACKPOT_TIER_LABELS } from "../../models/JackpotState";
 import { User } from "../../models/User";
 import { mintSseTicket, consumeSseTicket } from "../../utils/sseTicket";
 import { eventBus } from "../../realtime/eventBus";
@@ -11,29 +14,154 @@ const MAX_LIMIT = 500;
 /** How often a Vendor's live stream re-reads which players are its own (new / moved players). */
 const VENDOR_REFRESH_MS = 30_000;
 
-/** Recent spins — every player for the admin, a Vendor's own players for a Vendor. */
+/** One Live Feed row: a spin, a Fish Game visit (its totals) or a jackpot payout. */
+interface FeedRow {
+  _id: string;
+  userId: { _id: string; username: string } | string | null;
+  gameId: string;
+  betAmount: number;
+  winAmount: number;
+  tier: string | null;
+  forced: boolean;
+  balanceAfter: number | null;
+  createdAt: Date;
+  kind: "spin" | "fish" | "jackpot";
+  rewardId: string | null;
+  sessionId?: string;
+  shots?: number;
+  active?: boolean;
+  jackpotLabel?: string;
+}
+
+const dateParam = (v: unknown): Date | null => {
+  if (typeof v !== "string" || !v) return null;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d;
+};
+
+const userRef = (u: unknown): FeedRow["userId"] => {
+  const user = u as { _id?: unknown; username?: string } | null;
+  return user && user._id ? { _id: String(user._id), username: user.username ?? "" } : null;
+};
+
+/**
+ * Live Feed history — every player for the admin, a Vendor's own players for a Vendor. Newest first,
+ * merged from three sources: spins (SpinHistory), Fish Game visits (one row per visit, its running
+ * totals) and jackpot payouts. Filters: gameId, username, from / to (dates); `before` (the oldest
+ * row's time) loads the next older page ("Load more"). `hasMore` says whether older rows exist.
+ */
 export async function getRecentSpins(req: Request, res: Response): Promise<void> {
   const staff = req.staff!;
   const gameId = typeof req.query.gameId === "string" && req.query.gameId ? req.query.gameId : undefined;
   const username = typeof req.query.username === "string" ? req.query.username.trim() : "";
   const limit = Math.min(MAX_LIMIT, Math.max(1, Number(req.query.limit) || DEFAULT_LIMIT));
+  const before = dateParam(req.query.before);
+  const from = dateParam(req.query.from);
+  const to = dateParam(req.query.to);
 
-  const filter: Record<string, unknown> = { ...(await userIdScope(staff)) };
-  if (gameId) filter.gameId = gameId;
-
+  const scope: Record<string, unknown> = { ...(await userIdScope(staff)) };
   if (username) {
     // Escape regex metacharacters so a literal search string (e.g. containing "+") can't break the query.
     const escaped = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const matchingUsers = await User.find({ ...playerScope(staff), username: { $regex: escaped, $options: "i" } }).select("_id");
     if (matchingUsers.length === 0) {
-      res.json({ spins: [] });
+      res.json({ spins: [], hasMore: false });
       return;
     }
-    filter.userId = { $in: matchingUsers.map((u) => u._id) };
+    scope.userId = { $in: matchingUsers.map((u) => u._id) };
   }
 
-  const spins = await SpinHistory.find(filter).sort({ createdAt: -1 }).limit(limit).populate("userId", "username");
-  res.json({ spins });
+  const time = (): Record<string, Date> | null => {
+    const t: Record<string, Date> = {};
+    if (before) t.$lt = before;
+    if (from) t.$gte = from;
+    if (to) t.$lte = to;
+    return Object.keys(t).length ? t : null;
+  };
+  const t = time();
+  const wantSpins = gameId !== "fish-game";
+  const wantFish = !gameId || gameId === "fish-game";
+  const wantJackpots = gameId !== "fish-game";
+
+  const [spins, fish, jackpots] = await Promise.all([
+    wantSpins
+      ? SpinHistory.find({ ...scope, ...(gameId ? { gameId } : {}), ...(t ? { createdAt: t } : {}) })
+          .sort({ createdAt: -1 })
+          .limit(limit + 1)
+          .populate("userId", "username")
+          .lean()
+      : [],
+    wantFish
+      ? FishSession.find({ ...scope, hits: { $gt: 0 }, ...(t ? { lastActivityAt: t } : {}) })
+          .sort({ lastActivityAt: -1 })
+          .limit(limit + 1)
+          .select("-species")
+          .populate("userId", "username")
+          .lean()
+      : [],
+    wantJackpots
+      ? JackpotHit.find({ ...scope, status: "paid", ...(gameId ? { gameId } : {}), ...(t ? { paidAt: t } : {}) })
+          .sort({ paidAt: -1 })
+          .limit(limit + 1)
+          .populate("userId", "username")
+          .lean()
+      : [],
+  ]);
+
+  const rows: FeedRow[] = [
+    ...spins.map(
+      (s): FeedRow => ({
+        _id: String(s._id),
+        userId: userRef(s.userId),
+        gameId: s.gameId,
+        betAmount: s.betAmount,
+        winAmount: s.winAmount,
+        tier: s.tier ?? null,
+        forced: Boolean(s.forced),
+        balanceAfter: s.balanceAfter,
+        createdAt: s.createdAt,
+        kind: "spin",
+        rewardId: s.rewardId ? String(s.rewardId) : null,
+      })
+    ),
+    ...fish.map(
+      (f): FeedRow => ({
+        _id: `fish-${f._id}`,
+        userId: userRef(f.userId),
+        gameId: f.gameId,
+        betAmount: f.wagered,
+        winAmount: f.won,
+        tier: null,
+        forced: false,
+        // A closed visit: the balance it ended on; an open one: where its shots have left it.
+        balanceAfter: f.endBalance ?? Math.round((f.startBalance - f.wagered + f.won) * 100) / 100,
+        createdAt: f.lastActivityAt,
+        kind: "fish",
+        rewardId: null,
+        sessionId: String(f._id),
+        shots: f.hits,
+        active: f.status === "active",
+      })
+    ),
+    ...jackpots.map(
+      (j): FeedRow => ({
+        _id: `jackpot-${j._id}`,
+        userId: userRef(j.userId),
+        gameId: j.gameId ?? "",
+        betAmount: 0,
+        winAmount: j.amount,
+        tier: "JACKPOT",
+        forced: false,
+        balanceAfter: null,
+        createdAt: j.paidAt ?? j.updatedAt,
+        kind: "jackpot",
+        rewardId: null,
+        jackpotLabel: JACKPOT_TIER_LABELS[j.tier],
+      })
+    ),
+  ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  res.json({ spins: rows.slice(0, limit), hasMore: rows.length > limit });
 }
 
 /** Only reached behind live_feed.view (routes/adminRoutes.ts). */

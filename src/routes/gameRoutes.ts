@@ -2,9 +2,10 @@ import { requireAuth } from "../middleware/requireAuth";
 import { asyncHandler } from "../utils/asyncHandler";
 import { ClientRtpConfig } from "../models/ClientRtpConfig";
 import { VendorRtpConfig } from "../models/VendorRtpConfig";
-import { gameAccessGuard, isGameBlockedForPlayer, playerVendorId } from "../services/vendorAccess";
+import { gameAccessGuard, isGameBlockedForPlayer, playerVendorId, tokenUserId } from "../services/vendorAccess";
 import { SERVER_RTP_CONFIG_GAMES } from "./admin/rtpConfig";
-import { Router, Request, Response } from "express";
+import { Router, Request, Response, NextFunction } from "express";
+import { SpinLogReceipt } from "../models/SpinLogReceipt";
 import shamrockSpinRoutes from "../games/ShamrockSpin/routes";
 import { shamrockSpinMeta } from "../games/ShamrockSpin/meta";
 import cashMachineRoutes from "../games/CashMachine/routes";
@@ -33,6 +34,8 @@ import president45Routes from "../games/President45/routes";
 import { president45Meta } from "../games/President45/meta";
 import crazy7Routes from "../games/Crazy7/routes";
 import { crazy7Meta } from "../games/Crazy7/meta";
+import goldBar7sRoutes from "../games/GoldBar7s/routes";
+import { goldBar7sMeta } from "../games/GoldBar7s/meta";
 import rubberDuckRoutes from "../games/RubberDuck/routes";
 import { rubberDuckMeta } from "../games/RubberDuck/meta";
 import topDollarRoutes from "../games/TopDollar/routes";
@@ -64,6 +67,7 @@ const games = [
   { meta: theFinerThingMeta, router: theFinerThingRoutes },
   { meta: president45Meta, router: president45Routes },
   { meta: crazy7Meta, router: crazy7Routes },
+  { meta: goldBar7sMeta, router: goldBar7sRoutes },
   { meta: rubberDuckMeta, router: rubberDuckRoutes },
   { meta: topDollarMeta, router: topDollarRoutes },
   { meta: gemsDeluxeMeta, router: gemsDeluxeRoutes },
@@ -103,6 +107,36 @@ router.get(
     // The table switched on: table 2 when the toggle is on (and it's saved), else table 1.
     const active = doc?.useAlt && doc.altConfig ? doc.altConfig : doc?.config ?? null;
     res.json({ config: active, updatedAt: doc?.updatedAt ?? null });
+  })
+);
+
+/**
+ * Spin reports carry the browser's own id for the spin (clientSpinId); the browser re-sends a
+ * report that failed (frontEnd api/spinLogQueue.ts). A report already recorded is answered "ok"
+ * without recording it again — so a retry can never count a spin (or move a balance) twice.
+ */
+const inProgress = new Set<string>();
+router.post(
+  "/:gameId/spin-log",
+  asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+    const id = req.body?.clientSpinId;
+    if (typeof id !== "string" || id.length < 8 || id.length > 80) return next();
+    if (inProgress.has(id) || (await SpinLogReceipt.exists({ clientSpinId: id }))) {
+      res.json({ ok: true, duplicate: true });
+      return;
+    }
+    inProgress.add(id);
+    res.on("finish", () => {
+      const userId = tokenUserId(req);
+      if (res.statusCode < 400 && userId) {
+        SpinLogReceipt.create({ clientSpinId: id, userId })
+          .catch(() => {})
+          .finally(() => inProgress.delete(id));
+      } else {
+        inProgress.delete(id);
+      }
+    });
+    next();
   })
 );
 
