@@ -17,6 +17,7 @@ const PRIZE_BOXES = 4;
 const EMPTY_BOXES = 3;
 const RETRY_BOXES = 1;
 
+
 /** Prize ranges (balance units) and how often each range is picked — small prizes most of the time,
  * a big one now and then. The amount inside the range is random to the cent, so the prize is
  * different almost every time (e.g. $0.73, $1.48, $6.12). $0.50 min, $10 max, ~$1.95 average prize
