@@ -11,6 +11,7 @@ import { emitBalanceEvent } from "../../realtime/eventBus";
 import { env } from "../../config/env";
 import { encryptPassword, decryptPassword } from "../../utils/passwordVault";
 import { canAccess, playerInScope, playerScope, Staff } from "../../middleware/requireStaff";
+import { moveVendorBalance, notEnoughVendorBalance, recordVendorBalance, vendorBalanceOf } from "../../services/vendorBalance";
 
 /**
  * Players in the dashboard. The admin reaches every player; a Vendor only its own (every action
@@ -108,24 +109,53 @@ export async function createUser(req: Request, res: Response): Promise<void> {
     vendorId = String(vendor._id);
   }
 
+  // A starting balance comes out of the Vendor's balance (the money the admin assigned it) —
+  // refused when the Vendor hasn't enough.
+  const startTake = balance > 0 ? await moveVendorBalance(vendorId, -balance) : null;
+  if (balance > 0 && !startTake) {
+    res.status(400).json({ error: notEnoughVendorBalance(await vendorBalanceOf(vendorId)), code: "VENDOR_BALANCE_LOW" });
+    return;
+  }
+
   const username = await generateUniqueUsername();
   const password = generateNumericCode(6);
   const passwordHash = await bcrypt.hash(password, 10);
 
-  const user = await User.create({
-    username,
-    email: typeof email === "string" && email.trim() ? email.trim().toLowerCase() : null,
-    phone: typeof phone === "string" && phone.trim() ? phone.trim() : null,
-    fullName: typeof fullName === "string" && fullName.trim() ? fullName.trim() : null,
-    passwordHash,
-    passwordEncrypted: encryptPassword(password),
-    balance,
-    role: "user",
-    vendorId,
-  });
+  let user;
+  try {
+    user = await User.create({
+      username,
+      email: typeof email === "string" && email.trim() ? email.trim().toLowerCase() : null,
+      phone: typeof phone === "string" && phone.trim() ? phone.trim() : null,
+      fullName: typeof fullName === "string" && fullName.trim() ? fullName.trim() : null,
+      passwordHash,
+      passwordEncrypted: encryptPassword(password),
+      balance,
+      role: "user",
+      vendorId,
+    });
+  } catch (err) {
+    // The player wasn't created — give the Vendor its money back.
+    if (startTake) await moveVendorBalance(vendorId, balance);
+    throw err;
+  }
 
   if (balance > 0) {
     const admin = await User.findById(req.userId).select("username").lean();
+    if (startTake) {
+      await recordVendorBalance({
+        vendorId,
+        type: "to_player",
+        delta: -balance,
+        previousBalance: startTake.previousBalance,
+        newBalance: startTake.newBalance,
+        vendorUsername: startTake.username,
+        createdBy: req.userId!,
+        createdByUsername: admin?.username ?? null,
+        playerId: user._id,
+        playerUsername: username,
+      }).catch((err) => console.error("Could not record the vendor balance for a starting balance", err));
+    }
     // Not fatal: failing here would lose the one-time credentials in the response below.
     await BalanceAdjustment.create({
       userId: user._id,
@@ -309,6 +339,22 @@ export async function adjustUserBalance(req: Request, res: Response): Promise<vo
   const applyDelta = (d: number) => [{ $set: { balance: { $round: [{ $add: ["$balance", d] }, 2] } } }];
   const admin = await User.findById(req.userId).select("username").lean();
 
+  // The player's Vendor pays for money added (from the balance the admin assigned it — refused
+  // when it hasn't enough) and gets back money removed.
+  const target = await User.findOne({ _id: id, deletedAt: null }).select("vendorId").lean();
+  const vendorId = target?.vendorId ?? null;
+  let vendorTake: Awaited<ReturnType<typeof moveVendorBalance>> = null;
+  if (vendorId && action === "add") {
+    vendorTake = await moveVendorBalance(vendorId, -amount);
+    if (!vendorTake) {
+      res.status(400).json({ error: notEnoughVendorBalance(await vendorBalanceOf(vendorId)), code: "VENDOR_BALANCE_LOW" });
+      return;
+    }
+  }
+  const refundVendor = async () => {
+    if (vendorId && vendorTake) await moveVendorBalance(vendorId, amount);
+  };
+
   const user = await User.findOneAndUpdate(
     { _id: id, deletedAt: null, ...(action === "remove" ? { balance: { $gte: amount } } : {}) },
     applyDelta(delta),
@@ -316,6 +362,7 @@ export async function adjustUserBalance(req: Request, res: Response): Promise<vo
   ).select("-passwordHash");
 
   if (!user) {
+    await refundVendor();
     const existing = await User.findOne({ _id: id, deletedAt: null }).select("balance").lean();
     if (!existing) {
       res.status(404).json({ error: "User not found" });
@@ -341,7 +388,25 @@ export async function adjustUserBalance(req: Request, res: Response): Promise<vo
   } catch (err) {
     // A balance change must never go unrecorded — undo it if the record couldn't be saved.
     await User.findByIdAndUpdate(id, applyDelta(-delta));
+    await refundVendor();
     throw err;
+  }
+
+  // Money taken back from a player returns to its Vendor.
+  const vendorMove = vendorTake ?? (vendorId && action === "remove" ? await moveVendorBalance(vendorId, amount) : null);
+  if (vendorId && vendorMove) {
+    await recordVendorBalance({
+      vendorId,
+      type: action === "add" ? "to_player" : "from_player",
+      delta: action === "add" ? -amount : amount,
+      previousBalance: vendorMove.previousBalance,
+      newBalance: vendorMove.newBalance,
+      vendorUsername: vendorMove.username,
+      createdBy: req.userId!,
+      createdByUsername: admin?.username ?? null,
+      playerId: user._id,
+      playerUsername: user.username,
+    }).catch((err) => console.error("Could not record a vendor balance move", err));
   }
 
   emitBalanceEvent({

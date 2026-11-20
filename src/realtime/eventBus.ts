@@ -1,4 +1,5 @@
 import { EventEmitter } from "events";
+import { feedTier } from "../gameTiers";
 
 export interface SpinEvent {
   userId: string;
@@ -8,8 +9,19 @@ export interface SpinEvent {
   winAmount: number;
   tier: string | null;
   forced: boolean;
-  balanceAfter: number;
+  /** Null when not known (a jackpot payout). */
+  balanceAfter: number | null;
   createdAt: string;
+  /** spin (default) · fish = one Fish Game visit (its running totals, same sessionId each time) ·
+   * jackpot = a jackpot payout. */
+  kind?: "spin" | "fish" | "jackpot";
+  /** A Player Reward's free spin. */
+  rewardId?: string | null;
+  /** Fish: the visit, and shots fired so far (bet / winAmount are the visit's totals). */
+  sessionId?: string;
+  shots?: number;
+  /** Jackpot: the tier's name (e.g. "Mini"). */
+  jackpotLabel?: string;
 }
 
 export interface BalanceEvent {
@@ -29,7 +41,9 @@ export const eventBus = new EventEmitter();
 eventBus.setMaxListeners(50);
 
 export function emitSpinEvent(payload: SpinEvent): void {
-  eventBus.emit("spin", payload);
+  // The Live Feed's tier, worked out the same way for every game (gameTiers.ts).
+  const tier = payload.kind && payload.kind !== "spin" ? payload.tier : feedTier(payload.bet, payload.winAmount, payload.tier);
+  eventBus.emit("spin", { kind: "spin", ...payload, tier });
 }
 
 export function emitBalanceEvent(payload: BalanceEvent): void {

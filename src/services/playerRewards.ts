@@ -2,7 +2,28 @@ import { Types } from "mongoose";
 import { PlayerReward, IPlayerReward } from "../models/PlayerReward";
 
 /** Games whose free spins can pay a reward (the frontend has the reward round for these). */
-export const REWARD_GAMES = new Set(["crazy-7", "president-45", "buffalo-777", "life-of-luxury"]);
+export const REWARD_GAMES = new Set([
+  "crazy-7",
+  "president-45",
+  "buffalo-777",
+  "life-of-luxury",
+  "shamrock-spin",
+  "cash-machine",
+  "crazy-777",
+  "5x-rewind",
+  "sizzling-7s",
+  "crystal-clover",
+  "fruity-777",
+  "mega-10x-pay",
+  "vegas-hits",
+  "the-finer-thing",
+  "gold-bar-7s",
+  "pancncks-gold",
+  "rubber-duck",
+  "top-dollar",
+  "gems-deluxe",
+  "zeus-vs-hades",
+]);
 
 const cents = (n: number) => Math.round(n * 100) / 100;
 

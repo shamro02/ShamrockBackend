@@ -8,6 +8,8 @@ import {
   resetVendorPassword,
   deleteVendor,
   purgeVendor,
+  adjustVendorBalance,
+  getVendorBalance,
 } from "../../controllers/admin/vendorsController";
 import { getVendorReport } from "../../controllers/admin/vendorReportController";
 import { getVendorPools, getVendorGames, updateVendorGames } from "../../controllers/admin/vendorPoolsController";
@@ -19,6 +21,9 @@ router.get("/", asyncHandler(listVendors));
 router.get("/report", asyncHandler(getVendorReport));
 router.get("/pools", asyncHandler(getVendorPools));
 router.get("/:id/games", asyncHandler(getVendorGames));
+// the balance the admin assigns a Vendor to hand out to its players
+router.get("/:id/balance", asyncHandler(getVendorBalance));
+router.post("/:id/balance", asyncHandler(adjustVendorBalance));
 router.put("/:id/games", asyncHandler(updateVendorGames));
 router.post("/", asyncHandler(createVendor));
 router.patch("/:id", asyncHandler(updateVendor));

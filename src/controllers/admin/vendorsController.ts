@@ -5,6 +5,8 @@ import bcrypt from "bcryptjs";
 import { User } from "../../models/User";
 import { cleanVendorPermissions } from "../../config/vendorPermissions";
 import { encryptPassword, decryptPassword } from "../../utils/passwordVault";
+import { VendorBalanceEntry } from "../../models/VendorBalanceEntry";
+import { moveVendorBalance, recordVendorBalance } from "../../services/vendorBalance";
 
 /**
  * Vendors (dashboard → Vendor → Add Vendor). Behind requireAuth + requireAdmin (routes/adminRoutes.ts),
@@ -18,7 +20,7 @@ const USERNAME_PATTERN = /^[A-Za-z0-9_.-]{3,32}$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const PHONE_PATTERN = /^[+\d][\d\s()-]{4,24}$/;
 const PASSWORD_MIN_LENGTH = 8;
-const VENDOR_FIELDS = "username fullName email phone permissions disabled deletedAt createdAt +passwordEncrypted";
+const VENDOR_FIELDS = "username fullName email phone permissions vendorBalance disabled deletedAt createdAt +passwordEncrypted";
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -77,6 +79,7 @@ function publicVendor(v: {
   email: string | null;
   phone: string | null;
   permissions?: string[];
+  vendorBalance?: number;
   passwordEncrypted?: string | null;
   disabled: boolean;
   deletedAt?: Date | null;
@@ -89,6 +92,7 @@ function publicVendor(v: {
     email: v.email,
     phone: v.phone,
     permissions: v.permissions ?? [],
+    vendorBalance: v.vendorBalance ?? 0,
     password: readPassword(v.passwordEncrypted),
     disabled: v.disabled,
     deletedAt: v.deletedAt ?? null,
@@ -258,4 +262,79 @@ export async function purgeVendor(req: Request, res: Response): Promise<void> {
   if (players > 0) return void hasPlayersError(res, players);
   await User.deleteOne({ _id: vendor._id, role: "vendor" });
   res.status(204).send();
+}
+
+// ---------------- Vendor balance (services/vendorBalance.ts) ----------------
+
+const roundCents = (n: number) => Math.round(n * 100) / 100;
+
+/** POST /api/admin/vendors/:id/balance { action: "add" | "remove", amount } — the admin gives a
+ * Vendor balance to hand out to its players, or takes unused balance back (never below 0). */
+export async function adjustVendorBalance(req: Request, res: Response): Promise<void> {
+  const { action } = req.body ?? {};
+  const amount = Number(req.body?.amount);
+  if (action !== "add" && action !== "remove") return void res.status(400).json({ error: 'action must be "add" or "remove"' });
+  if (!Number.isFinite(amount) || amount <= 0 || Math.abs(roundCents(amount) - amount) > 1e-9) {
+    return void res.status(400).json({ error: "Amount must be above 0 with at most 2 decimal places" });
+  }
+  const vendor = await findVendor(req.params.id);
+  if (!vendor || vendor.deletedAt) return void notFound(res);
+
+  const delta = action === "add" ? amount : -amount;
+  const moved = await moveVendorBalance(vendor._id, delta);
+  if (!moved) {
+    return void res
+      .status(400)
+      .json({ error: `Can't take back more than the vendor has ($${(vendor.vendorBalance ?? 0).toFixed(2)})` });
+  }
+  const admin = await User.findById(req.userId).select("username").lean();
+  try {
+    await recordVendorBalance({
+      vendorId: vendor._id,
+      type: action === "add" ? "admin_add" : "admin_remove",
+      delta,
+      previousBalance: moved.previousBalance,
+      newBalance: moved.newBalance,
+      vendorUsername: vendor.username,
+      createdBy: req.userId!,
+      createdByUsername: admin?.username ?? null,
+    });
+  } catch (err) {
+    // A balance change must never go unrecorded — undo it if the record couldn't be saved.
+    await moveVendorBalance(vendor._id, -delta);
+    throw err;
+  }
+  res.json({ vendorBalance: moved.newBalance });
+}
+
+const HISTORY_LIMIT = 200;
+
+/** The newest moves of a Vendor's balance. */
+async function historyOf(vendorId: Types.ObjectId | string) {
+  const rows = await VendorBalanceEntry.find({ vendorId }).sort({ createdAt: -1 }).limit(HISTORY_LIMIT).lean();
+  return rows.map((r) => ({
+    _id: String(r._id),
+    type: r.type,
+    delta: r.delta,
+    previousBalance: r.previousBalance,
+    newBalance: r.newBalance,
+    playerId: r.playerId ? String(r.playerId) : null,
+    playerUsername: r.playerUsername,
+    createdByUsername: r.createdByUsername,
+    createdAt: r.createdAt,
+  }));
+}
+
+/** GET /api/admin/vendors/:id/balance — a Vendor's balance and its history (admin). */
+export async function getVendorBalance(req: Request, res: Response): Promise<void> {
+  const vendor = await findVendor(req.params.id);
+  if (!vendor) return void notFound(res);
+  res.json({ vendorBalance: vendor.vendorBalance ?? 0, history: await historyOf(vendor._id) });
+}
+
+/** GET /api/admin/my-vendor-balance — a Vendor's own balance and history (its dashboard). */
+export async function getMyVendorBalance(req: Request, res: Response): Promise<void> {
+  if (req.staff?.role !== "vendor") return void res.status(403).json({ error: "Only vendors have a vendor balance" });
+  const me = await User.findById(req.staff.userId).select("vendorBalance").lean();
+  res.json({ vendorBalance: me?.vendorBalance ?? 0, history: await historyOf(req.staff.userId) });
 }

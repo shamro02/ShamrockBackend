@@ -16,6 +16,9 @@ export interface IUser extends Document {
   vendorId: Types.ObjectId | null;
   /** Vendors: the dashboard features the admin allowed (config/vendorPermissions.ts). */
   permissions: string[];
+  /** Vendors: the balance the admin assigned this Vendor to hand out to its players
+   * (services/vendorBalance.ts). Unset on Vendors created before it existed — reads as 0. */
+  vendorBalance: number;
   /** Vendors: games the admin has switched off for this Vendor's players (game ids, e.g.
    * "crazy-7"). Empty = every game allowed — so a new game is on for everyone by default. */
   blockedGames: string[];
@@ -74,6 +77,7 @@ const userSchema = new Schema<IUser>({
   /** Vendors: the dashboard features the admin allowed (config/vendorPermissions.ts). */
   permissions: { type: [String], default: [] },
   blockedGames: { type: [String], default: [] },
+  vendorBalance: { type: Number, default: 0 },
   favoriteGames: { type: [String], default: [] },
   fullName: { type: String, default: null, trim: true },
   phone: { type: String, default: null, trim: true },

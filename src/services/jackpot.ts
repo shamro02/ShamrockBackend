@@ -1,5 +1,7 @@
 import { Types } from "mongoose";
 import { creditBalance } from "./spinBalance";
+import { User } from "../models/User";
+import { emitSpinEvent } from "../realtime/eventBus";
 import {
   JackpotState,
   IJackpotState,
@@ -480,7 +482,28 @@ export async function claimHit(userId: string, hitId: string, gameId: string): P
 
   // The game shows the win right away; this keeps the player's stored balance (read on every page
   // load / refresh) in step with it.
-  await creditBalance(userId, amount);
+  const balanceAfter = await creditBalance(userId, amount);
+
+  // Live Feed: the payout shows as a jackpot row (best-effort — never fails the payout).
+  void User.findById(userId)
+    .select("username")
+    .lean()
+    .then((u) =>
+      emitSpinEvent({
+        kind: "jackpot",
+        jackpotLabel: JACKPOT_TIER_LABELS[hit.tier],
+        userId: String(userId),
+        username: u?.username ?? "",
+        gameId,
+        bet: 0,
+        winAmount: amount,
+        tier: "JACKPOT",
+        forced: false,
+        balanceAfter: typeof balanceAfter === "number" ? balanceAfter : null,
+        createdAt: new Date().toISOString(),
+      })
+    )
+    .catch(() => {});
 
   if (state) state.balances[hit.tier] = round4(Math.max(0, state.balances[hit.tier] - raw));
   activeHits = activeHits.filter((h) => h.id !== hitId);
