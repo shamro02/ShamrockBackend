@@ -4,6 +4,7 @@ import { requireStaff, requireAccess, requireAdminStaff } from "../middleware/re
 import { asyncHandler } from "../utils/asyncHandler";
 import { streamEvents, getSseTicket } from "../controllers/admin/feedController";
 import { getProfile, updateProfile, updateAvatar, removeAvatar } from "../controllers/admin/profileController";
+import { getMyVendorBalance } from "../controllers/admin/vendorsController";
 import usersRoutes from "./admin/users";
 import vendorsRoutes from "./admin/vendors";
 import playerRewardsRoutes from "./admin/playerRewards";
@@ -40,6 +41,8 @@ router.get("/profile", asyncHandler(getProfile));
 router.patch("/profile", asyncHandler(updateProfile));
 router.put("/profile/avatar", asyncHandler(updateAvatar));
 router.delete("/profile/avatar", asyncHandler(removeAvatar));
+// a Vendor's own balance (what the admin assigned it to hand out) and its history
+router.get("/my-vendor-balance", asyncHandler(getMyVendorBalance));
 // players: per-action permissions in routes/admin/users.ts
 router.use("/users", usersRoutes);
 router.use("/vendors", requireAdminStaff, vendorsRoutes);

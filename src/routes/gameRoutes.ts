@@ -36,6 +36,8 @@ import crazy7Routes from "../games/Crazy7/routes";
 import { crazy7Meta } from "../games/Crazy7/meta";
 import goldBar7sRoutes from "../games/GoldBar7s/routes";
 import { goldBar7sMeta } from "../games/GoldBar7s/meta";
+import pancncksGoldRoutes from "../games/PancncksGold/routes";
+import { pancncksGoldMeta } from "../games/PancncksGold/meta";
 import rubberDuckRoutes from "../games/RubberDuck/routes";
 import { rubberDuckMeta } from "../games/RubberDuck/meta";
 import topDollarRoutes from "../games/TopDollar/routes";
@@ -68,6 +70,7 @@ const games = [
   { meta: president45Meta, router: president45Routes },
   { meta: crazy7Meta, router: crazy7Routes },
   { meta: goldBar7sMeta, router: goldBar7sRoutes },
+  { meta: pancncksGoldMeta, router: pancncksGoldRoutes },
   { meta: rubberDuckMeta, router: rubberDuckRoutes },
   { meta: topDollarMeta, router: topDollarRoutes },
   { meta: gemsDeluxeMeta, router: gemsDeluxeRoutes },

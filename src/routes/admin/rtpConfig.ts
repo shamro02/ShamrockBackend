@@ -24,6 +24,7 @@ export const SERVER_RTP_CONFIG_GAMES = new Set([
   "president-45",
   "crazy-7",
   "gold-bar-7s",
+  "pancncks-gold",
   "top-dollar",
   "vegas-hits",
   "zeus-vs-hades",

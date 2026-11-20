@@ -18,6 +18,7 @@ export const REWARD_GAMES = new Set([
   "vegas-hits",
   "the-finer-thing",
   "gold-bar-7s",
+  "pancncks-gold",
   "rubber-duck",
   "top-dollar",
   "gems-deluxe",
