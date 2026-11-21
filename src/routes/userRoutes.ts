@@ -6,6 +6,7 @@ import { getFavorites, setFavorite } from "../controllers/favoritesController";
 import { playerBlockedGames } from "../services/vendorAccess";
 import { claimReward, hasOpenReward } from "../services/playerRewards";
 import { asyncHandler } from "../utils/asyncHandler";
+import { markInGame, markLeftGame } from "../realtime/inGame";
 import { getMyWithdrawals, createWithdrawal, cancelWithdrawal } from "../controllers/withdrawalController";
 
 const router = Router();
@@ -37,6 +38,18 @@ router.get(
 /** Favourite games (♥ on the home page cards; the footer's "Favorites" shows only these). */
 router.get("/favorites", asyncHandler(getFavorites));
 router.put("/favorites/:gameId", asyncHandler(setFavorite));
+/** In-game heartbeat (frontend GameAccessGate): while a player is in a game the dashboard can't
+ * change their balance (realtime/inGame.ts). */
+router.post("/in-game", (req, res) => {
+  const gameId = typeof req.body?.gameId === "string" ? req.body.gameId.slice(0, 64) : "";
+  if (!gameId) return void res.status(400).json({ error: "gameId required" });
+  markInGame(req.userId!, gameId);
+  res.status(204).send();
+});
+router.post("/in-game/leave", (req, res) => {
+  markLeftGame(req.userId!);
+  res.status(204).send();
+});
 router.get("/spin-history", asyncHandler(getSpinHistory));
 router.get("/balance-history", asyncHandler(getBalanceHistory));
 router.post("/demo-credits", asyncHandler(claimDemoCredits));

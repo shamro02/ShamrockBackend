@@ -4,6 +4,7 @@ import { User } from "../../models/User";
 import { BalanceAdjustment } from "../../models/BalanceAdjustment";
 import { WithdrawalRequest, WithdrawalStatus } from "../../models/WithdrawalRequest";
 import { emitBalanceEvent } from "../../realtime/eventBus";
+import { inGameOf, PLAYER_IN_GAME_ERROR } from "../../realtime/inGame";
 import { scopedPlayerIds, Staff } from "../../middleware/requireStaff";
 import { moveVendorBalance, recordVendorBalance } from "../../services/vendorBalance";
 
@@ -86,6 +87,7 @@ export async function listWithdrawals(req: Request, res: Response): Promise<void
         fullName: player?.fullName ?? null,
         vendorUsername: playerVendor ? vendorName.get(String(playerVendor)) ?? null : null,
         playerBalance: player ? player.balance : null,
+        inGame: inGameOf(String(r.userId)),
         amount: r.amount,
         feePercent: r.feePercent,
         fee: r.fee,
@@ -129,6 +131,10 @@ export async function approveWithdrawal(req: Request, res: Response): Promise<vo
   const { playerVendor } = loaded;
   const id = String(loaded.request._id);
   const staff = req.staff!;
+  // The game keeps its own running balance while the player is in it — a change now would be lost.
+  if (inGameOf(String(loaded.request.userId))) {
+    return void res.status(409).json({ error: PLAYER_IN_GAME_ERROR, code: "PLAYER_IN_GAME" });
+  }
 
   // Claim the request first, so two clicks can't approve it twice.
   const request = await WithdrawalRequest.findOneAndUpdate(
