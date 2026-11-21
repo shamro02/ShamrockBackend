@@ -6,6 +6,7 @@ import { getFavorites, setFavorite } from "../controllers/favoritesController";
 import { playerBlockedGames } from "../services/vendorAccess";
 import { claimReward, hasOpenReward } from "../services/playerRewards";
 import { asyncHandler } from "../utils/asyncHandler";
+import { getMyWithdrawals, createWithdrawal, cancelWithdrawal } from "../controllers/withdrawalController";
 
 const router = Router();
 
@@ -42,5 +43,10 @@ router.post("/demo-credits", asyncHandler(claimDemoCredits));
 router.get("/daily-bonus", asyncHandler(getDailyBonus));
 router.post("/daily-bonus/pick", asyncHandler(pickDailyBonusBox));
 router.post("/daily-bonus/collect", asyncHandler(collectDailyBonus));
+/** Withdrawals (home page → REDEEM): ask, see your requests, cancel a pending one. The admin
+ * approves in the dashboard (controllers/admin/withdrawalsController.ts). */
+router.get("/withdrawals", asyncHandler(getMyWithdrawals));
+router.post("/withdrawals", asyncHandler(createWithdrawal));
+router.post("/withdrawals/:id/cancel", asyncHandler(cancelWithdrawal));
 
 export default router;

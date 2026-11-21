@@ -22,6 +22,7 @@ import jackpotRoutes from "./admin/jackpot";
 import lobbyRoutes from "./admin/lobby";
 import rtpConfigRoutes from "./admin/rtpConfig";
 import generalRtpRoutes from "./admin/generalRtp";
+import withdrawalsRoutes from "./admin/withdrawals";
 
 /**
  * The dashboard API — the admin (everything) and Vendors (their own dashboard: only the features
@@ -55,6 +56,9 @@ router.put("/site-protection", requireAdminStaff, asyncHandler(updateSiteProtect
 // needs "RESET" + the admin's password again (dataResetController)
 router.post("/reset-data", requireAdminStaff, asyncHandler(resetAllData));
 router.use("/player-rewards", requireAdminStaff, playerRewardsRoutes);
+// players' withdrawal (redeem) requests — every Vendor decides its own players' (the amount goes to
+// its vendor balance); the Super Admin sees all and decides only for players without a Vendor
+router.use("/withdrawals", withdrawalsRoutes);
 router.use("/stats", requireAccess("overview.view"), statsRoutes);
 router.use("/earnings", requireAccess("earnings.view"), earningsRoutes);
 router.use("/balance-report", requireAccess("balance_report.view"), balanceReportRoutes);

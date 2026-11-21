@@ -9,6 +9,7 @@ import { JackpotHit } from "../../models/JackpotHit";
 import { JackpotState } from "../../models/JackpotState";
 import { PlayerReward } from "../../models/PlayerReward";
 import { ForcedOutcome } from "../../models/ForcedOutcome";
+import { WithdrawalRequest } from "../../models/WithdrawalRequest";
 import { onJackpotAdminChange } from "../../services/jackpot";
 
 /**
@@ -53,6 +54,8 @@ export async function resetAllData(req: Request, res: Response): Promise<void> {
   const fish = await FishSession.deleteMany({});
   const adjustments = await BalanceAdjustment.deleteMany({});
   const bonuses = await DailyBonusClaim.deleteMany({});
+  // every balance goes to 0 below, so no old withdrawal request may stay waiting
+  const withdrawals = await WithdrawalRequest.deleteMany({});
   await JackpotState.updateMany({}, { $set: { "balances.jackpot": 0, "balances.mega": 0, "balances.major": 0, "balances.mini": 0 } });
   const accounts = await User.updateMany(
     {},
@@ -82,6 +85,7 @@ export async function resetAllData(req: Request, res: Response): Promise<void> {
     jackpotHitsDeleted: hits.deletedCount,
     playerRewardsDeleted: rewards.deletedCount,
     forcedOutcomesDeleted: forced.deletedCount,
+    withdrawalsDeleted: withdrawals.deletedCount,
   };
   console.warn(`[data-reset] done by ${admin.username} in ${Date.now() - startedAt.getTime()}ms`, summary);
   res.json({ ok: true, at: startedAt.toISOString(), summary });
