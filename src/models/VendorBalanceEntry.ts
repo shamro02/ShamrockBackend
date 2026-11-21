@@ -5,8 +5,9 @@ import { Schema, model, Document, Types } from "mongoose";
  *  - admin_add / admin_remove — the admin gave the Vendor balance / took unused balance back,
  *  - to_player — the Vendor gave a player money (add money, or a new player's starting balance),
  *  - from_player — the Vendor took money back from a player; it returns to the Vendor.
+ *  - player_withdrawal — the Vendor approved a player's withdrawal; the amount comes to the Vendor.
  */
-export type VendorBalanceEntryType = "admin_add" | "admin_remove" | "to_player" | "from_player";
+export type VendorBalanceEntryType = "admin_add" | "admin_remove" | "to_player" | "from_player" | "player_withdrawal";
 
 export interface IVendorBalanceEntry extends Document {
   vendorId: Types.ObjectId;
@@ -28,7 +29,7 @@ export interface IVendorBalanceEntry extends Document {
 
 const vendorBalanceEntrySchema = new Schema<IVendorBalanceEntry>({
   vendorId: { type: Schema.Types.ObjectId, ref: "User", required: true },
-  type: { type: String, enum: ["admin_add", "admin_remove", "to_player", "from_player"], required: true },
+  type: { type: String, enum: ["admin_add", "admin_remove", "to_player", "from_player", "player_withdrawal"], required: true },
   delta: { type: Number, required: true },
   previousBalance: { type: Number, required: true },
   newBalance: { type: Number, required: true },

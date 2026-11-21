@@ -35,6 +35,8 @@ export interface BalanceEvent {
 export interface PresenceEvent {
   userId: string;
   online: boolean;
+  /** Sent when a player enters (game id) or leaves (null) a game — see realtime/inGame.ts. */
+  inGame?: string | null;
 }
 
 export const eventBus = new EventEmitter();

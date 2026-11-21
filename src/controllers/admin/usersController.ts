@@ -7,6 +7,7 @@ import { SpinHistory } from "../../models/SpinHistory";
 import { ForcedOutcome } from "../../models/ForcedOutcome";
 import { generateNumericCode } from "../../utils/generateCredentials";
 import { isOnline } from "../../realtime/presence";
+import { inGameOf, PLAYER_IN_GAME_ERROR } from "../../realtime/inGame";
 import { emitBalanceEvent } from "../../realtime/eventBus";
 import { env } from "../../config/env";
 import { encryptPassword, decryptPassword } from "../../utils/passwordVault";
@@ -68,6 +69,7 @@ export async function listUsers(req: Request, res: Response): Promise<void> {
         ...u.toObject(),
         vendorUsername: u.vendorId ? vendorNames.get(String(u.vendorId)) ?? null : null,
         online: isOnline(String(u._id)),
+        inGame: inGameOf(String(u._id)),
       }, req.staff)
     ),
   });
@@ -193,7 +195,7 @@ export async function getUser(req: Request, res: Response): Promise<void> {
   ]);
 
   res.json({
-    user: withPlainPassword({ ...user.toObject(), online: isOnline(id) }, req.staff),
+    user: withPlainPassword({ ...user.toObject(), online: isOnline(id), inGame: inGameOf(id) }, req.staff),
     balanceHistory,
     spins,
     pendingForcedOutcomes,
@@ -332,6 +334,11 @@ export async function adjustUserBalance(req: Request, res: Response): Promise<vo
   }
   if (!Types.ObjectId.isValid(id)) {
     res.status(404).json({ error: "User not found" });
+    return;
+  }
+  // The game keeps its own running balance while the player is in it — a change now would be lost.
+  if (inGameOf(id)) {
+    res.status(409).json({ error: PLAYER_IN_GAME_ERROR, code: "PLAYER_IN_GAME" });
     return;
   }
 
