@@ -52,6 +52,7 @@ import zeusVsHadesRoutes from "../games/ZeusVsHades/routes";
 import { zeusVsHadesMeta } from "../games/ZeusVsHades/meta";
 import fishGameRoutes from "../games/FishGame/routes";
 import { fishGameMeta } from "../games/FishGame/meta";
+import { holdForPlayer } from "../services/houseHold";
 
 // Add each new game's meta + router here as it's built.
 const games = [
@@ -80,6 +81,9 @@ const games = [
   { meta: fishGameMeta, router: fishGameRoutes },
 ];
 
+/** Every game's meta (id, name…) — e.g. for the dashboard's Game Hold page. */
+export const GAME_METAS = games.map((g) => g.meta);
+
 const router = Router();
 
 router.get("/", (_req, res) => {
@@ -90,6 +94,17 @@ router.get("/", (_req, res) => {
  * time it loads — before it finishes loading — so every player plays on it. { config: null }
  * until an admin has saved one; the game then keeps its built-in default. Read-only: saving is
  * admin-only (PUT /api/admin/rtp-config/:gameId). Registered before the per-game routers. */
+/** The player's Vendor's house hold for this game: what they can still win, and the RTP % each bet
+ * adds to it (services/houseHold.ts). The game draws its outcomes within it. */
+router.get(
+  "/:gameId/hold",
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    if (!games.some((g) => g.meta.id === req.params.gameId)) return void res.status(404).json({ error: "Unknown game" });
+    res.json(await holdForPlayer(req.userId!, req.params.gameId));
+  })
+);
+
 router.get(
   "/:gameId/rtp-config",
   requireAuth,

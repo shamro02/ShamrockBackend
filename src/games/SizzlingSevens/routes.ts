@@ -2,6 +2,7 @@ import { Router, Request, Response } from "express";
 import { SpinHistory } from "../../models/SpinHistory";
 import { User } from "../../models/User";
 import { applySpinToBalance } from "../../services/spinBalance";
+import { settleSpinWithHold } from "../../services/houseHold";
 import { creditRewardSpin } from "../../services/playerRewards";
 import { requireAuth } from "../../middleware/requireAuth";
 import { asyncHandler } from "../../utils/asyncHandler";
@@ -68,6 +69,8 @@ router.post(
 
     // Persist the spin to the player's stored balance (-bet +win) — the server's balance is what
     // every page load, refresh and the account page read, so it must follow every spin.
+    // Never more than the player's Vendor's house hold for this game can pay (services/houseHold.ts).
+    creditedWin = await settleSpinWithHold(req.userId!, sizzlingSevensMeta.id, betAmount, creditedWin, rewardRef !== null);
     const serverBalance = await applySpinToBalance(req.userId!, betAmount, creditedWin);
     if (serverBalance === null) {
       res.status(404).json({ error: "User not found" });

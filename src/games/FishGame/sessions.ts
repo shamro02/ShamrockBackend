@@ -6,6 +6,7 @@ import { BET_LEVELS, SESSION_SWEEP_INTERVAL_MS, SESSION_TIMEOUT_MS } from "./con
 import { getCachedFishConfig, rollKill } from "./engine";
 import { playerVendorId } from "../../services/vendorAccess";
 import { fishGameMeta } from "./meta";
+import { holdAllowance, holdCommit, holdForPlayer, settleSpinWithHold } from "../../services/houseHold";
 
 export interface HitInput {
   speciesId: string;
@@ -106,6 +107,10 @@ export async function processBatch(
 
     const results: HitResult[] = [];
     const totals: Record<string, { hits: number; kills: number; wagered: number; won: number }> = {};
+    // The player's Vendor's house hold for the fish game (services/houseHold.ts): a fish whose
+    // prize the hold can't pay isn't killed; in Game Hold mode the kill odds follow the hold's
+    // target RTP (collecting / paying back) instead of the fish settings' own.
+    const hold = await holdForPlayer(String(session.userId), fishGameMeta.id);
     let running = user.balance;
     let lowest = 0; // most negative the balance dips below its starting point mid-batch
     let delta = 0;
@@ -116,8 +121,12 @@ export async function processBatch(
         results.push({ rejected: true });
         continue;
       }
-      const killed = rollKill(species.multiplier, config.rtpPercent);
-      const winAmount = killed ? roundCents(species.multiplier * hit.betAmount) : 0;
+      const prize = roundCents(species.multiplier * hit.betAmount);
+      // a player losing back a reward plays at the recovery RTP, ahead of everything else
+      const killRtp = hold.recovery ? hold.recovery.rtpPercent : hold.hold ? hold.hold.targetRtp : config.rtpPercent;
+      const killed = rollKill(species.multiplier, killRtp) && prize <= holdAllowance(hold, hit.betAmount);
+      const winAmount = killed ? prize : 0;
+      holdCommit(hold, hit.betAmount, winAmount);
 
       delta = roundCents(delta - hit.betAmount);
       lowest = Math.min(lowest, delta);
@@ -145,6 +154,11 @@ export async function processBatch(
       .select("balance")
       .lean();
     if (!updated) continue;
+    {
+      const wagered = accepted.reduce((s, t) => s + t.wagered, 0);
+      const won = accepted.reduce((s, t) => s + t.won, 0);
+      await settleSpinWithHold(String(session.userId), fishGameMeta.id, roundCents(wagered), roundCents(won), false);
+    }
 
     const inc: Record<string, number> = { hits: 0, kills: 0, wagered: 0, won: 0 };
     for (const [id, t] of Object.entries(totals)) {

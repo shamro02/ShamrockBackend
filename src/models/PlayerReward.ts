@@ -20,6 +20,9 @@ export interface IPlayerReward extends Document {
   /** The player's Vendor when the reward was made (Vendor Pools: "Rewards"). */
   vendorId: Types.ObjectId | null;
   amount: number;
+  /** How much of it the player keeps: once it's paid, the rest (amount − keep) is lost back at a low
+   * RTP (services/playerRecovery.ts). null = no recovery, they keep it all. */
+  keepAmount: number | null;
   /** Credited so far. */
   paid: number;
   note: string | null;
@@ -39,6 +42,7 @@ const playerRewardSchema = new Schema<IPlayerReward>(
     userId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
     vendorId: { type: Schema.Types.ObjectId, ref: "User", default: null },
     amount: { type: Number, required: true },
+    keepAmount: { type: Number, default: null },
     paid: { type: Number, required: true, default: 0 },
     note: { type: String, default: null, trim: true, maxlength: 200 },
     status: { type: String, enum: ["pending", "active", "paid", "cancelled"], required: true, default: "pending" },

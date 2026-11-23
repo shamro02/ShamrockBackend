@@ -23,6 +23,7 @@ import lobbyRoutes from "./admin/lobby";
 import rtpConfigRoutes from "./admin/rtpConfig";
 import generalRtpRoutes from "./admin/generalRtp";
 import withdrawalsRoutes from "./admin/withdrawals";
+import gameHoldRoutes from "./admin/gameHold";
 
 /**
  * The dashboard API — the admin (everything) and Vendors (their own dashboard: only the features
@@ -59,6 +60,8 @@ router.use("/player-rewards", requireAdminStaff, playerRewardsRoutes);
 // players' withdrawal (redeem) requests — every Vendor decides its own players' (the amount goes to
 // its vendor balance); the Super Admin sees all and decides only for players without a Vendor
 router.use("/withdrawals", withdrawalsRoutes);
+// Game Hold: per game, normal play or collect-up-to-max / pay-back-down-to-min — Super Admin only
+router.use("/game-hold", requireAdminStaff, gameHoldRoutes);
 router.use("/stats", requireAccess("overview.view"), statsRoutes);
 router.use("/earnings", requireAccess("earnings.view"), earningsRoutes);
 router.use("/balance-report", requireAccess("balance_report.view"), balanceReportRoutes);

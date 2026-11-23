@@ -3,6 +3,7 @@ import { Types } from "mongoose";
 import { PlayerReward } from "../../models/PlayerReward";
 import { User } from "../../models/User";
 import { REWARD_GAMES } from "../../services/playerRewards";
+import { recoveriesOf, RECOVERY_IDLE_DAYS, RECOVERY_RTP_PERCENT } from "../../services/playerRecovery";
 
 /**
  * Player Rewards (Super Admin only — mounted behind requireAdminStaff): give a player a one-time
@@ -18,6 +19,7 @@ function toRow(r: {
   _id: unknown;
   userId: unknown;
   amount: number;
+  keepAmount?: number | null;
   paid: number;
   note: string | null;
   status: string;
@@ -26,13 +28,16 @@ function toRow(r: {
   claimedAt: Date | null;
   paidAt: Date | null;
   cancelledAt: Date | null;
-}) {
+}, recovering: Map<string, number> = new Map()) {
   const user = r.userId as { _id: unknown; username?: string } | null;
   return {
     id: String(r._id),
     userId: user ? String(user._id) : null,
     username: user?.username ?? "(deleted player)",
     amount: r.amount,
+    keepAmount: r.keepAmount ?? null,
+    /** What the player still has to lose back right now (all their rewards together), or 0. */
+    recoveryLeft: user ? recovering.get(String(user._id)) ?? 0 : 0,
     paid: r.paid,
     note: r.note,
     status: r.status,
@@ -54,13 +59,30 @@ export async function listPlayerRewards(req: Request, res: Response): Promise<vo
     .limit(500)
     .populate("userId", "username")
     .lean();
-  res.json({ rewards: rows.map((r) => toRow(r as never)), games: [...REWARD_GAMES] });
+  const userIds = rows.map((r) => (r.userId as unknown as { _id?: Types.ObjectId } | null)?._id).filter((id): id is Types.ObjectId => Boolean(id));
+  const recovering = await recoveriesOf(userIds);
+  res.json({
+    rewards: rows.map((r) => toRow(r as never, recovering)),
+    games: [...REWARD_GAMES],
+    recoveryRtpPercent: RECOVERY_RTP_PERCENT,
+    recoveryIdleDays: RECOVERY_IDLE_DAYS,
+  });
 }
 
-/** Body: { userId, amount, note? } — amount in money (e.g. 25 = $25.00). */
+/**
+ * Body: { userId, amount, keepAmount?, note? } — money (e.g. 25 = $25.00). keepAmount (optional):
+ * how much of the reward the player keeps; once it's paid they lose the rest back at a low RTP
+ * (services/playerRecovery.ts). Empty, or the whole amount = no recovery.
+ */
 export async function createPlayerReward(req: Request, res: Response): Promise<void> {
   const { userId, note } = req.body ?? {};
   const amount = cents(Number(req.body?.amount));
+  const rawKeep = req.body?.keepAmount;
+  const keep = rawKeep === undefined || rawKeep === null || rawKeep === "" ? null : cents(Number(rawKeep));
+  if (keep !== null && (!Number.isFinite(keep) || keep < 0 || keep > amount)) {
+    res.status(400).json({ error: "Minimum (keep) must be from 0 up to the reward amount" });
+    return;
+  }
   if (typeof userId !== "string" || !Types.ObjectId.isValid(userId)) {
     res.status(400).json({ error: "Pick a player" });
     return;
@@ -82,6 +104,8 @@ export async function createPlayerReward(req: Request, res: Response): Promise<v
     userId: player._id,
     vendorId: player.vendorId ?? null,
     amount,
+    // keeping it all = nothing to lose back
+    keepAmount: keep !== null && keep < amount ? keep : null,
     note: typeof note === "string" && note.trim() ? note.trim() : null,
     createdBy: req.userId,
   });

@@ -1,6 +1,7 @@
 import { Router, Request, Response } from "express";
 import { User } from "../../models/User";
 import { applySpinToBalance } from "../../services/spinBalance";
+import { settleSpinWithHold, holdForPlayer, holdAllowance } from "../../services/houseHold";
 import { SpinHistory } from "../../models/SpinHistory";
 import { requireAuth } from "../../middleware/requireAuth";
 import { asyncHandler } from "../../utils/asyncHandler";
@@ -63,7 +64,16 @@ router.post(
     }
 
     const rtpMultiplier = await getRtpMultiplier(superKenoBallsMeta.id);
-    const result = playSuperKeno(picks, betAmount, rtpMultiplier);
+    // Draw within the player's Vendor's house hold for this game (services/houseHold.ts): a draw
+    // that would pay more than the hold can is drawn again (the least-paying one is kept otherwise).
+    const hold = await holdForPlayer(req.userId!, superKenoBallsMeta.id);
+    const allowance = holdAllowance(hold, betAmount);
+    let result = playSuperKeno(picks, betAmount, rtpMultiplier);
+    for (let i = 0; i < 60 && result.winAmount > allowance; i++) {
+      const again = playSuperKeno(picks, betAmount, rtpMultiplier);
+      if (again.winAmount < result.winAmount) result = again;
+    }
+    result = { ...result, winAmount: await settleSpinWithHold(req.userId!, superKenoBallsMeta.id, betAmount, result.winAmount, false) };
 
     user.balance = Math.round((user.balance - betAmount + result.winAmount) * 100) / 100;
 
@@ -139,7 +149,9 @@ router.post(
       return;
     }
 
-    const serverBalance = await applySpinToBalance(req.userId!, betAmount, winAmount);
+    // Never more than the player's Vendor's house hold for this game can pay (services/houseHold.ts).
+    const creditedWin = await settleSpinWithHold(req.userId!, superKenoBallsMeta.id, betAmount, winAmount, false);
+    const serverBalance = await applySpinToBalance(req.userId!, betAmount, creditedWin);
     if (serverBalance === null) {
       res.status(404).json({ error: "User not found" });
       return;
@@ -149,7 +161,7 @@ router.post(
       userId: req.userId,
       gameId: superKenoBallsMeta.id,
       betAmount,
-      winAmount,
+      winAmount: creditedWin,
       reelSymbols: [picks.map(String), drawn.map(String), matched.map(String)],
       balanceAfter: serverBalance,
       tier: null,
@@ -164,7 +176,7 @@ router.post(
         username: user.username,
         gameId: superKenoBallsMeta.id,
         bet: betAmount,
-        winAmount,
+        winAmount: creditedWin,
         tier: null,
         forced: false,
         balanceAfter: serverBalance,
