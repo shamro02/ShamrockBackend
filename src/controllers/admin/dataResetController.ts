@@ -10,6 +10,8 @@ import { JackpotState } from "../../models/JackpotState";
 import { PlayerReward } from "../../models/PlayerReward";
 import { ForcedOutcome } from "../../models/ForcedOutcome";
 import { WithdrawalRequest } from "../../models/WithdrawalRequest";
+import { VendorGameHold } from "../../models/VendorGameHold";
+import { PlayerRecovery } from "../../models/PlayerRecovery";
 import { onJackpotAdminChange } from "../../services/jackpot";
 
 /**
@@ -56,6 +58,10 @@ export async function resetAllData(req: Request, res: Response): Promise<void> {
   const bonuses = await DailyBonusClaim.deleteMany({});
   // every balance goes to 0 below, so no old withdrawal request may stay waiting
   const withdrawals = await WithdrawalRequest.deleteMany({});
+  // the spin history is gone too, so every Vendor's house hold starts again from 0
+  await VendorGameHold.deleteMany({});
+  // the rewards are gone, so is anything still being lost back from them
+  await PlayerRecovery.deleteMany({});
   await JackpotState.updateMany({}, { $set: { "balances.jackpot": 0, "balances.mega": 0, "balances.major": 0, "balances.mini": 0 } });
   const accounts = await User.updateMany(
     {},
