@@ -1,11 +1,15 @@
 import { Schema, model, Document } from "mongoose";
 
 /**
- * One Vendor's house hold for one game (services/houseHold.ts). Every paid spin of the Vendor's
- * players adds its bet × the game's RTP % to `payable`; every win takes from it. A player can never
- * win more than `payable` (the server caps the credited win, the games re-roll outcomes that would
- * pay more), so each Vendor's games pay only out of what that Vendor's own players put in, and the
- * house always keeps its (100 − RTP) % cut. Player Rewards (the admin's gifts) don't touch it.
+ * One Vendor's house hold for ALL its games — gameId "all" (services/houseHold.ts ALL_GAMES). Every
+ * paid spin of the Vendor's players, in any game, adds its bet × that game's RTP % to `payable`;
+ * every win takes from it. A player can never win more than `payable` (the server caps the credited
+ * win, the games re-roll outcomes that would pay more), so a Vendor's games pay only out of what that
+ * Vendor's own players put in, and the house always keeps its (100 − RTP) % cut. Player Rewards are
+ * taken out of it too.
+ *
+ * Documents with a real game id are the older per-game holds: added into the "all" one when it was
+ * first created, no longer used.
  *
  * vendorKey is the Vendor's id, or "none" for players without a Vendor.
  */
@@ -17,8 +21,34 @@ export interface IVendorGameHold extends Document {
   /** Totals since the hold started (non-reward spins). */
   wagered: number;
   won: number;
-  /** Game Hold mode (models/GameHoldSetting.ts): collecting up to the max, or paying back down to the min. */
+  /** Game Hold mode: collecting the stage's amount, or paying back (releasing) it. */
   phase: "collect" | "pay";
+  /** Game Hold mode: the stage (0-based, of the setting's 4) the hold is in. */
+  holdStage: number;
+  /** Game Hold mode: the hold (bets − wins) when the current phase started; null = not started. */
+  holdMark: number | null;
+  /** No longer used (segment collect amounts count the whole benchmark pool). */
+  holdBase: number | null;
+  /** Game Hold mode: the HOUSE HOLD POOL — what the house kept from the segments (each segment's % of
+   * what's left after its release), less what topped up releases bigger than the benchmark pool.
+   * Out of play. (Named from when it was the Vendor's pool.) */
+  vendorShareTaken: number;
+  /** Game Hold mode: when the current phase started, and the totals then (for the Hold Report). */
+  phaseStartedAt: Date | null;
+  phaseWagered: number | null;
+  phaseWon: number | null;
+  /** This Vendor's own Game Hold setting (dashboard → Game Hold, Super Admin), for all its games.
+   * null / enabled false = normal play: every game plays its own RTP. */
+  setting: {
+    enabled: boolean;
+    /** 4 segments, played in turn and then again from the first: collect to this much, release that
+     * much, then `percent` % of what's left to the house hold pool. */
+    stages: { collect: number; release: number; collectRtp?: number | null; releaseRtp?: number | null; percent?: number | null }[];
+    rtpMin: number;
+    rtpMax: number;
+    updatedBy: string | null;
+    updatedAt: Date | null;
+  } | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -31,6 +61,42 @@ const vendorGameHoldSchema = new Schema<IVendorGameHold>(
     wagered: { type: Number, required: true, default: 0 },
     won: { type: Number, required: true, default: 0 },
     phase: { type: String, enum: ["collect", "pay"], default: "collect" },
+    holdStage: { type: Number, default: 0 },
+    holdMark: { type: Number, default: null },
+    holdBase: { type: Number, default: null },
+    vendorShareTaken: { type: Number, default: 0 },
+    phaseStartedAt: { type: Date, default: null },
+    phaseWagered: { type: Number, default: null },
+    phaseWon: { type: Number, default: null },
+    setting: {
+      type: new Schema(
+        {
+          enabled: { type: Boolean, default: false },
+          stages: {
+            type: [
+              new Schema(
+                {
+                  collect: { type: Number, required: true },
+                  release: { type: Number, required: true },
+                  // this stage's own RTPs (null on a stage saved before them: rtpMin / rtpMax below)
+                  collectRtp: { type: Number, default: null },
+                  releaseRtp: { type: Number, default: null },
+                  percent: { type: Number, default: 0 },
+                },
+                { _id: false }
+              ),
+            ],
+            default: undefined,
+          },
+          rtpMin: { type: Number, default: 40 },
+          rtpMax: { type: Number, default: 120 },
+          updatedBy: { type: String, default: null },
+          updatedAt: { type: Date, default: null },
+        },
+        { _id: false }
+      ),
+      default: null,
+    },
   },
   { timestamps: true }
 );

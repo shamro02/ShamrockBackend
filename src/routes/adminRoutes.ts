@@ -24,6 +24,7 @@ import rtpConfigRoutes from "./admin/rtpConfig";
 import generalRtpRoutes from "./admin/generalRtp";
 import withdrawalsRoutes from "./admin/withdrawals";
 import gameHoldRoutes from "./admin/gameHold";
+import holdReportRoutes from "./admin/holdReport";
 
 /**
  * The dashboard API — the admin (everything) and Vendors (their own dashboard: only the features
@@ -62,6 +63,7 @@ router.use("/player-rewards", requireAdminStaff, playerRewardsRoutes);
 router.use("/withdrawals", withdrawalsRoutes);
 // Game Hold: per game, normal play or collect-up-to-max / pay-back-down-to-min — Super Admin only
 router.use("/game-hold", requireAdminStaff, gameHoldRoutes);
+router.use("/hold-report", requireAdminStaff, holdReportRoutes);
 router.use("/stats", requireAccess("overview.view"), statsRoutes);
 router.use("/earnings", requireAccess("earnings.view"), earningsRoutes);
 router.use("/balance-report", requireAccess("balance_report.view"), balanceReportRoutes);

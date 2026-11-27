@@ -3,8 +3,7 @@ import { Types } from "mongoose";
 import { User } from "../../models/User";
 import { SpinHistory } from "../../models/SpinHistory";
 import { FishSession } from "../../models/FishSession";
-import { VendorGameHold } from "../../models/VendorGameHold";
-import { gameHoldRules } from "../../services/houseHold";
+import { holdPool, holdRulesOf, vendorHold } from "../../services/houseHold";
 
 /**
  * Dashboard → Vendor Earnings (Super Admin only): what the house earned through each Vendor — its
@@ -52,7 +51,7 @@ export async function getVendorEarnings(req: Request, res: Response): Promise<vo
   const spinMatch: Record<string, unknown> = start ? { createdAt: { $gte: start } } : {};
   const fishMatch: Record<string, unknown> = start ? { startedAt: { $gte: start } } : {};
 
-  const [vendors, playerCounts, spinRows, spinPlayers, fishRows, holds] = await Promise.all([
+  const [vendors, playerCounts, spinRows, spinPlayers, fishRows] = await Promise.all([
     User.find({ role: "vendor", deletedAt: null }).select("username fullName vendorBalance disabled").sort({ createdAt: -1 }).lean(),
     User.aggregate<{ _id: Types.ObjectId | null; count: number }>([
       { $match: { role: "user", deletedAt: null } },
@@ -87,7 +86,6 @@ export async function getVendorEarnings(req: Request, res: Response): Promise<vo
         },
       },
     ]),
-    VendorGameHold.find().select("vendorKey gameId payable wagered won").lean(),
   ]);
 
   const keyOf = (v: Types.ObjectId | null | undefined) => (v ? String(v) : NONE);
@@ -121,21 +119,22 @@ export async function getVendorEarnings(req: Request, res: Response): Promise<vo
     add(keyOf(f._id), "fish-game", { wagered: f.wagered, won: f.won, rewards: 0, spins: f.spins });
     for (const p of f.players) activeOf(keyOf(f._id)).add(String(p));
   }
-  // a game in Game Hold mode works with bets − wins; a normal game with what's still payable
-  const holdGames = new Set<string>();
-  for (const gameId of new Set(holds.map((h) => h.gameId))) if (await gameHoldRules(gameId)) holdGames.add(gameId);
-  const holdOf = new Map<string, Map<string, number>>();
-  for (const h of holds) {
-    let m = holdOf.get(h.vendorKey);
-    if (!m) holdOf.set(h.vendorKey, (m = new Map()));
-    m.set(h.gameId, Math.max(holdGames.has(h.gameId) ? h.wagered - h.won : h.payable, 0));
-  }
+  // Each Vendor's one house hold (all games): in Game Hold mode bets − wins, in normal play what's
+  // still payable (bets × each game's RTP − wins). Can be below 0 (e.g. after a big reward).
+  const holdOf = new Map<string, number>();
+  const keys = [...vendors.map((v) => String(v._id)), NONE];
+  await Promise.all(
+    keys.map(async (key) => {
+      const h = await vendorHold(key === NONE ? null : new Types.ObjectId(key));
+      // the Vendor's own Game Hold setting decides which number its hold is
+      holdOf.set(key, holdRulesOf(h) ? holdPool(h) : h.payable);
+    })
+  );
   const playersOf = new Map(playerCounts.map((p) => [keyOf(p._id), p.count]));
 
   const rowFor = (key: string, info: { username: string; fullName: string | null; vendorBalance: number | null; disabled: boolean }) => {
     const t = totals.get(key) ?? empty();
-    const vendorHolds = holdOf.get(key) ?? new Map<string, number>();
-    const gameIds = new Set([...(games.get(key)?.keys() ?? []), ...vendorHolds.keys()]);
+    const gameIds = new Set(games.get(key)?.keys() ?? []);
     return {
       vendorId: key === NONE ? null : key,
       ...info,
@@ -148,8 +147,8 @@ export async function getVendorEarnings(req: Request, res: Response): Promise<vo
       net: round(t.wagered - t.won - t.rewards),
       rtpActual: t.wagered > 0 ? round((t.won / t.wagered) * 100) : null,
       spins: t.spins,
-      /** What its players can still win, all games together. */
-      holdTotal: round([...vendorHolds.values()].reduce((s, v) => s + v, 0)),
+      /** Its one house hold, all games together (what its players can still win). */
+      holdTotal: round(holdOf.get(key) ?? 0),
       games: [...gameIds]
         .map((gameId) => {
           const g = games.get(key)?.get(gameId) ?? empty();
@@ -160,7 +159,6 @@ export async function getVendorEarnings(req: Request, res: Response): Promise<vo
             rewards: round(g.rewards),
             net: round(g.wagered - g.won - g.rewards),
             spins: g.spins,
-            hold: round(vendorHolds.get(gameId) ?? 0),
           };
         })
         .sort((a, b) => b.wagered - a.wagered || a.gameId.localeCompare(b.gameId)),

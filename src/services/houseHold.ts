@@ -1,31 +1,32 @@
 import { Types } from "mongoose";
 import { VendorGameHold } from "../models/VendorGameHold";
+import { HoldCycleLog } from "../models/HoldCycleLog";
 import { SpinHistory } from "../models/SpinHistory";
 import { ClientRtpConfig } from "../models/ClientRtpConfig";
 import { VendorRtpConfig } from "../models/VendorRtpConfig";
 import { FishSession } from "../models/FishSession";
 import { FishGameConfig } from "../models/FishGameConfig";
 import { playerVendorId } from "./vendorAccess";
-import { GameHoldSetting } from "../models/GameHoldSetting";
 import { noteRecoverySpin, recoveryLeft, RECOVERY_RTP_PERCENT } from "./playerRecovery";
 
 /**
- * Each Vendor's own house hold per game (models/VendorGameHold.ts):
- *   payable += bet × RTP%   for every paid spin of the Vendor's players in that game,
- *   payable −= win          for every win.
- * A win is never credited above what's payable, so:
- *  - a Vendor's players only ever win out of what that Vendor's own players bet in that game —
- *    never out of another Vendor's hold, never out of another game's;
- *  - the house always keeps its (100 − RTP) % of every bet, so a Vendor can't end up below 0.
- * A new Vendor (or a game nobody played yet) starts at 0. The first time a hold is used it's built
- * from the spins already recorded, so existing Vendors keep what they've earned (or lost).
+ * Each Vendor has ONE house hold for all its games (models/VendorGameHold.ts, gameId ALL_GAMES):
+ *   payable += bet × that game's RTP%   for every paid spin of the Vendor's players, in any game,
+ *   payable −= win                       for every win, in any game.
+ * Every game keeps its own RTP (what a bet adds); the money is one pot per Vendor. A win is never
+ * credited above what's payable, so:
+ *  - a Vendor's players only ever win out of what that Vendor's own players bet — never out of
+ *    another Vendor's hold;
+ *  - the house always keeps its (100 − RTP) % of every bet.
+ * A new Vendor starts at 0. The first time a Vendor's hold is used it's built from its old per-game
+ * holds (added together) and, for games that never had one, from the spins already recorded.
  * Player Rewards (the admin's gifts) are paid in full but taken out of the hold too — it can go
  * below 0 then, and the Vendor's players can't win from it until it's back up.
  */
 
 const NO_VENDOR = "none";
 /** Used when a game's config has no RTP target saved. */
-export const DEFAULT_HOLD_RTP_PERCENT = 95;
+export const DEFAULT_HOLD_RTP_PERCENT = 75;
 const RTP_CACHE_MS = 60_000;
 const round4 = (n: number) => Math.round(n * 10_000) / 10_000;
 const floorCents = (n: number) => Math.floor(n * 100 + 1e-6) / 100;
@@ -71,89 +72,330 @@ export function clearHoldRtpCache(): void {
 
 const keyOf = (vendorId: Types.ObjectId | null) => (vendorId ? String(vendorId) : NO_VENDOR);
 
-/** The hold document, created (from the spins already recorded) the first time it's needed. */
-async function holdDoc(vendorId: Types.ObjectId | null, gameId: string) {
+/** The gameId of a Vendor's one hold for all its games (older per-game holds use the game's id). */
+export const ALL_GAMES = "all";
+
+/**
+ * The Vendor's hold, created the first time it's needed: its old per-game holds added together
+ * (they're left in place, unused), plus — for each game that never had one — that game's recorded
+ * spins (bets × the game's RTP − wins).
+ */
+async function holdDoc(vendorId: Types.ObjectId | null) {
   const vendorKey = keyOf(vendorId);
-  const existing = await VendorGameHold.findOne({ vendorKey, gameId }).lean();
+  const existing = await VendorGameHold.findOne({ vendorKey, gameId: ALL_GAMES }).lean();
   if (existing) return existing;
 
-  const rtp = await holdRtpPercent(vendorId, gameId);
+  const legacy = await VendorGameHold.find({ vendorKey, gameId: { $ne: ALL_GAMES } }).lean();
+  let wagered = 0;
+  let won = 0;
+  let payable = 0;
+  for (const h of legacy) {
+    wagered += h.wagered;
+    won += h.won;
+    payable += h.payable;
+  }
+  const covered = new Set(legacy.map((h) => h.gameId));
   // the fish game records its play per visit (FishSession), every other game per spin
-  const [sums] =
-    gameId === "fish-game"
-      ? await FishSession.aggregate<{ wagered: number; won: number }>([
-          { $match: { vendorId: vendorId ?? null } },
-          { $group: { _id: null, wagered: { $sum: "$wagered" }, won: { $sum: "$won" } } },
-        ]).allowDiskUse(true)
-      : await SpinHistory.aggregate<{ wagered: number; won: number }>([
-          { $match: { gameId, vendorId: vendorId ?? null, rewardId: null } },
-          { $group: { _id: null, wagered: { $sum: "$betAmount" }, won: { $sum: "$winAmount" } } },
-        ]).allowDiskUse(true);
-  const wagered = sums?.wagered ?? 0;
-  const won = sums?.won ?? 0;
+  const [spinRows, fishRows] = await Promise.all([
+    SpinHistory.aggregate<{ _id: string; wagered: number; won: number }>([
+      { $match: { vendorId: vendorId ?? null, rewardId: null } },
+      { $group: { _id: "$gameId", wagered: { $sum: "$betAmount" }, won: { $sum: "$winAmount" } } },
+    ]).allowDiskUse(true),
+    FishSession.aggregate<{ _id: null; wagered: number; won: number }>([
+      { $match: { vendorId: vendorId ?? null } },
+      { $group: { _id: null, wagered: { $sum: "$wagered" }, won: { $sum: "$won" } } },
+    ]).allowDiskUse(true),
+  ]);
+  const rows = [...spinRows, ...fishRows.map((f) => ({ ...f, _id: "fish-game" }))];
+  for (const r of rows) {
+    if (covered.has(r._id)) continue;
+    const rtp = await holdRtpPercent(vendorId, r._id);
+    wagered += r.wagered;
+    won += r.won;
+    payable += (r.wagered * rtp) / 100 - r.won;
+  }
   try {
-    await VendorGameHold.create({ vendorKey, gameId, wagered, won, payable: round4((wagered * rtp) / 100 - won) });
+    await VendorGameHold.create({ vendorKey, gameId: ALL_GAMES, wagered: round4(wagered), won: round4(won), payable: round4(payable) });
   } catch (err: any) {
     if (err?.code !== 11000) throw err; // created at the same moment by another spin — fine
   }
-  return (await VendorGameHold.findOne({ vendorKey, gameId }).lean())!;
+  return (await VendorGameHold.findOne({ vendorKey, gameId: ALL_GAMES }).lean())!;
 }
 
-// --- Game Hold mode (models/GameHoldSetting.ts) ----------------------------------------------
+/** A Vendor's hold for the admin pages (created from its history if it doesn't exist yet). */
+export async function vendorHold(vendorId: Types.ObjectId | null) {
+  return holdDoc(vendorId);
+}
 
-/** While paying back, one spin never wins more than this % of the game's max amount (e.g. 5% of
- * $1000 = $50), nor more than the hold has — so the payback spreads over many spins and players. */
-export const PAY_SPIN_CAP_PERCENT = 5;
-/** …but always at least this many × the spin's bet, so ordinary wins can still land when the max
- * amount is small next to the bet (e.g. max $50, bet $5: $15 per spin, not $2.50). */
+// --- Game Hold mode (each Vendor's own setting, saved on its hold) ----------------------------------------------
+//
+// Two pools per Vendor (all its games):
+//   benchmark pool  = bets − wins − the house hold pool: the money in play, what players can win;
+//   house hold pool = `vendorShareTaken` (its name from before): what the house has kept, out of play.
+// The benchmark pool runs through HOLD_STAGE_COUNT segments, then segment 1 again:
+//   collect: until the benchmark pool holds the segment's collect amount — what was carried in counts
+//            (carried in as much or more → nothing to collect). The games play near its collectRtp;
+//   release: exactly the segment's release amount is paid back, near its releaseRtp — never more,
+//            whatever the pool holds. A release bigger than the pool takes the difference from the house
+//            hold pool when it starts (as much as that has: the admin page won't save segments that
+//            would need more);
+//   then:    the segment's `percent` of what's left goes to the house hold pool, the rest carries into
+//            the next segment (after segment 4: segment 1).
+
+export interface HoldStage {
+  collect: number;
+  release: number;
+  /** This segment's RTP % while collecting / releasing (saved before these existed: the setting's
+   * rtpMin / rtpMax). */
+  collectRtp?: number | null;
+  releaseRtp?: number | null;
+  /** % of what's left after the release that goes to the house hold pool (the rest carries on). */
+  percent?: number | null;
+}
+
+export const HOLD_STAGE_COUNT = 4;
+export const DEFAULT_HOLD_STAGES: HoldStage[] = [
+  { collect: 100, release: 50, percent: 0 },
+  { collect: 200, release: 120, percent: 0 },
+  { collect: 300, release: 180, percent: 0 },
+  { collect: 500, release: 300, percent: 0 },
+];
+/** While releasing, one paid spin never wins more than this % of the segment's release amount (e.g.
+ * 20% of $120 = $24), nor more than is left to release — so it spreads over many spins and players. */
+export const PAY_SPIN_CAP_PERCENT = 20;
+/** …but always at least this many × the spin's bet, so ordinary wins can still land. */
 export const PAY_SPIN_MIN_BET_X = 3;
 
-/** The most one paid spin may win while paying back. */
-function paySpinCap(maxAmount: number, betAmount: number): number {
-  return Math.max((maxAmount * PAY_SPIN_CAP_PERCENT) / 100, betAmount * PAY_SPIN_MIN_BET_X);
+/** The most one paid spin may win while releasing a segment of `release`. */
+function paySpinCap(release: number, betAmount: number): number {
+  return Math.max((release * PAY_SPIN_CAP_PERCENT) / 100, betAmount * PAY_SPIN_MIN_BET_X);
 }
-/** How far the RTP slides inside a phase: collecting starts at rtpMin and rises by this share of
- * (rtpMax − rtpMin) as the hold nears the max; paying back starts at rtpMax and falls by it as the
- * hold nears the min — so the change is gradual, never a jump. */
+/** How far the RTP slides inside a phase: collecting starts at the segment's collectRtp and rises by this share of
+ * (releaseRtp − collectRtp) as the collect amount fills; releasing starts at releaseRtp and falls by it
+ * as the release amount is paid — so the change is gradual, never a jump. */
 const SLIDE_SHARE = 0.25;
-const SETTING_CACHE_MS = 30_000;
 
 export interface GameHoldRules {
-  minAmount: number;
-  maxAmount: number;
+  /** collectRtp / releaseRtp / percent are always filled in here (holdRulesOf). */
+  stages: (HoldStage & { collectRtp: number; releaseRtp: number; percent: number })[];
   rtpMin: number;
   rtpMax: number;
 }
 
-const settingCache = new Map<string, { value: GameHoldRules | null; expiresAt: number }>();
-
-/** The game's Game Hold setting, or null when it plays normally. */
-export async function gameHoldRules(gameId: string): Promise<GameHoldRules | null> {
-  const hit = settingCache.get(gameId);
-  if (hit && hit.expiresAt > Date.now()) return hit.value;
-  const doc = await GameHoldSetting.findOne({ gameId }).lean();
-  const value = doc && doc.enabled ? { minAmount: doc.minAmount, maxAmount: doc.maxAmount, rtpMin: doc.rtpMin, rtpMax: doc.rtpMax } : null;
-  settingCache.set(gameId, { value, expiresAt: Date.now() + SETTING_CACHE_MS });
-  return value;
+/** Where the benchmark pool is in its cycle. */
+export interface HoldCycle {
+  /** 0-based segment index. */
+  stage: number;
+  phase: "collect" | "pay";
+  /** The benchmark pool when this phase started (a release: after the house hold pool topped it up). */
+  mark: number;
 }
 
-export function clearGameHoldCache(): void {
-  settingCache.clear();
+type SettingLike = { enabled?: boolean; stages?: HoldStage[] | null; rtpMin: number; rtpMax: number } | null | undefined;
+
+/** The Vendor's own Game Hold setting (saved on its hold), or null when it plays normally. */
+export function holdRulesOf(doc: { setting?: SettingLike } | null): GameHoldRules | null {
+  const s = doc?.setting;
+  if (!s || !s.enabled) return null;
+  const num = (v: number | null | undefined, fallback: number) => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
+  const stages = (Array.isArray(s.stages) && s.stages.length === HOLD_STAGE_COUNT ? s.stages : DEFAULT_HOLD_STAGES).map((st) => ({
+    collect: st.collect,
+    release: st.release,
+    collectRtp: num(st.collectRtp, s.rtpMin),
+    releaseRtp: num(st.releaseRtp, s.rtpMax),
+    percent: Math.min(Math.max(num(st.percent, 0), 0), 100),
+  }));
+  return { stages, rtpMin: s.rtpMin, rtpMax: s.rtpMax };
 }
 
-/** The RTP % the game should play at right now, for a hold of `pool` in `phase`. */
-export function holdTargetRtp(rules: GameHoldRules, phase: "collect" | "pay", pool: number): number {
-  const span = Math.max(rules.maxAmount - rules.minAmount, 1e-9);
-  const t = Math.min(Math.max((pool - rules.minAmount) / span, 0), 1); // 0 at the min, 1 at the max
-  const slide = (rules.rtpMax - rules.rtpMin) * SLIDE_SHARE;
-  return phase === "collect" ? rules.rtpMin + slide * t : rules.rtpMax - slide * (1 - t);
+/** The benchmark pool: bets − wins − the house hold pool (what Game Hold mode plays with). */
+export function holdPool(doc: { wagered: number; won: number; vendorShareTaken?: number | null }): number {
+  return round4(doc.wagered - doc.won - (doc.vendorShareTaken ?? 0));
 }
 
-/** The phase a hold is in, after it changed to `pool`. */
-function nextPhase(rules: GameHoldRules, phase: "collect" | "pay", pool: number): "collect" | "pay" {
-  if (phase === "collect" && pool >= rules.maxAmount) return "pay";
-  if (phase === "pay" && pool <= rules.minAmount) return "collect";
-  return phase;
+/** The house hold pool: what the house kept from the segments (out of play). */
+export function houseHoldPool(doc: { vendorShareTaken?: number | null }): number {
+  return round4(doc.vendorShareTaken ?? 0);
+}
+
+/** What this release pays back: the segment's release amount (less only if the house hold pool
+ * couldn't top the benchmark pool up to it). */
+function releaseAmount(rules: GameHoldRules, c: HoldCycle): number {
+  return round4(Math.min(rules.stages[c.stage].release, Math.max(c.mark, 0)));
+}
+
+/** How far the current phase has got: `done` of its `amount`. */
+export function phaseProgress(rules: GameHoldRules, c: HoldCycle, pool: number): { done: number; amount: number } {
+  return c.phase === "collect"
+    ? { done: pool, amount: rules.stages[c.stage].collect }
+    : { done: c.mark - pool, amount: releaseAmount(rules, c) };
+}
+
+/**
+ * The cycle after the benchmark pool changed to `pool` (`house` = the house hold pool). `toHouse` is
+ * what moves to the house hold pool (negative: from it):
+ *  - collect done → the release starts; a release bigger than the pool is topped up from the house
+ *    hold pool (as much as it has) — toHouse < 0;
+ *  - release done → the segment's percent of what's left goes to the house hold pool, the rest
+ *    carries into the next segment — toHouse ≥ 0.
+ * `next` is `c` itself when nothing moved.
+ */
+export function nextCycle(rules: GameHoldRules, c: HoldCycle, pool: number, house = 0): { next: HoldCycle; toHouse: number } {
+  const { done, amount } = phaseProgress(rules, c, pool);
+  if (done < amount - 1e-6) return { next: c, toHouse: 0 };
+  const st = rules.stages[c.stage];
+  if (c.phase === "collect") {
+    const topUp = round4(Math.min(Math.max(st.release - pool, 0), Math.max(house, 0)));
+    return { next: { stage: c.stage, phase: "pay", mark: round4(pool + topUp) }, toHouse: -topUp };
+  }
+  const keep = round4((Math.max(pool, 0) * st.percent) / 100);
+  return { next: { stage: (c.stage + 1) % rules.stages.length, phase: "collect", mark: round4(pool - keep) }, toHouse: keep };
+}
+
+/**
+ * The admin page's check: plays the segments twice from `pool` / `house` (segment 1, every collect
+ * reaching just its amount) and says which release would need more from the house hold pool than it
+ * would have then — or null.
+ */
+export function segmentPlanProblem(stages: { collect: number; release: number; percent: number }[], pool: number, house: number): string | null {
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  let p = Math.max(pool, 0);
+  let h = Math.max(house, 0);
+  for (let loop = 0; loop < 2; loop++) {
+    for (const [i, st] of stages.entries()) {
+      p = Math.max(p, st.collect);
+      if (st.release > p + 1e-6) {
+        const need = st.release - p;
+        if (need > h + 1e-6) {
+          return `Segment ${i + 1}: it releases ${r2(st.release)} but would hold only ${r2(p)}, and the house hold pool would have ${r2(h)} — not the ${r2(need)} more it needs`;
+        }
+        h -= need;
+        p += need;
+      }
+      p -= st.release;
+      const keep = (p * st.percent) / 100;
+      h += keep;
+      p -= keep;
+    }
+  }
+  return null;
+}
+
+/** The RTP % the games should play at right now. */
+export function holdTargetRtp(rules: GameHoldRules, c: HoldCycle, pool: number): number {
+  const { done, amount } = phaseProgress(rules, c, pool);
+  const t = Math.min(Math.max(done / Math.max(amount, 1e-9), 0), 1);
+  const st = rules.stages[c.stage];
+  const slide = (st.releaseRtp - st.collectRtp) * SLIDE_SHARE;
+  return c.phase === "collect" ? st.collectRtp + slide * t : st.releaseRtp - slide * t;
+}
+
+/** The most a paid spin may win while releasing (`pool` with its bet already counted). */
+function releaseLimit(rules: GameHoldRules, c: HoldCycle, pool: number, betAmount: number): number {
+  const left = releaseAmount(rules, c) - (c.mark - pool);
+  return Math.max(0, Math.min(pool, paySpinCap(rules.stages[c.stage].release, betAmount), left));
+}
+
+type CycleDoc = {
+  phase?: "collect" | "pay";
+  holdStage?: number | null;
+  holdMark?: number | null;
+  vendorShareTaken?: number | null;
+  phaseStartedAt?: Date | null;
+  phaseWagered?: number | null;
+  phaseWon?: number | null;
+  wagered: number;
+  won: number;
+};
+
+/** Records a phase that ended (for the Hold Report). `endHold` is the benchmark pool before anything
+ * moved to / from the house hold pool. */
+export async function logHoldPhase(
+  vendorKey: string,
+  rules: GameHoldRules,
+  c: HoldCycle,
+  doc: CycleDoc,
+  endedBy: "done" | "restart",
+  toHouse = 0,
+  fromHouse = 0
+): Promise<void> {
+  await HoldCycleLog.create({
+    vendorKey,
+    stage: c.stage + 1,
+    phase: c.phase,
+    amount: c.phase === "collect" ? rules.stages[c.stage].collect : releaseAmount(rules, c),
+    startHold: c.mark,
+    endHold: holdPool(doc),
+    vendorShare: toHouse,
+    returnedToHold: fromHouse,
+    wagered: typeof doc.phaseWagered === "number" ? round4(doc.wagered - doc.phaseWagered) : null,
+    won: typeof doc.phaseWon === "number" ? round4(doc.won - doc.phaseWon) : null,
+    startedAt: doc.phaseStartedAt ?? null,
+    endedAt: new Date(),
+    endedBy,
+  }).catch((err) => console.warn("[house-hold] couldn't log a hold phase", err));
+}
+
+/** The cycle stored on a hold (a missing one starts at segment 1, from the pool as it is). */
+export function cycleOf(rules: GameHoldRules, doc: CycleDoc): HoldCycle {
+  const st = doc.holdStage;
+  const stage = typeof st === "number" && Number.isInteger(st) && st >= 0 && st < rules.stages.length ? st : 0;
+  const mark = typeof doc.holdMark === "number" ? doc.holdMark : holdPool(doc);
+  return { stage, phase: doc.phase ?? "collect", mark };
+}
+
+/** Moves the stored cycle on while the benchmark pool has reached its amounts (only if nobody else
+ * moved it first), moving money to / from the house hold pool. Returns the cycle and both pools after it. */
+async function syncCycle(
+  key: { vendorKey: string; gameId: string },
+  rules: GameHoldRules,
+  start: CycleDoc
+): Promise<{ cycle: HoldCycle; pool: number; house: number }> {
+  let doc: CycleDoc | null = start;
+  // a pool that's carried past several amounts moves through them one at a time
+  for (let step = 0; step < HOLD_STAGE_COUNT * 2 && doc; step++) {
+    const current = cycleOf(rules, doc);
+    const pool = holdPool(doc);
+    const { next, toHouse } = nextCycle(rules, current, pool, houseHoldPool(doc));
+    const storedStage: number | null = doc.holdStage ?? null;
+    const storedMark: number | null = doc.holdMark ?? null;
+    const moved = next !== current;
+    const unsaved = storedMark === null || storedStage !== next.stage;
+    if (!moved && !unsaved) return { cycle: current, pool, house: houseHoldPool(doc) };
+    const newPhase: boolean = moved || storedMark === null || !doc.phaseStartedAt;
+    const res = await VendorGameHold.updateOne(
+      { ...key, phase: doc.phase ?? "collect", holdStage: storedStage, holdMark: storedMark },
+      {
+        $set: {
+          phase: next.phase,
+          holdStage: next.stage,
+          holdMark: next.mark,
+          // a new phase starts here (or tracking starts for one already running)
+          ...(newPhase ? { phaseStartedAt: new Date(), phaseWagered: doc.wagered, phaseWon: doc.won } : {}),
+        },
+        // + the segment's percent to the house hold pool; − a release's top-up from it
+        ...(toHouse !== 0 ? { $inc: { vendorShareTaken: toHouse } } : {}),
+      }
+    );
+    if (res.modifiedCount !== 1) {
+      // another spin moved it first: carry on from what it saved
+      doc = await VendorGameHold.findOne(key).lean();
+      continue;
+    }
+    // only the spin that moved it logs the finished phase
+    if (moved && storedMark !== null) await logHoldPhase(key.vendorKey, rules, current, doc, "done", Math.max(toHouse, 0), Math.max(-toHouse, 0));
+    doc = {
+      ...doc,
+      phase: next.phase,
+      holdStage: next.stage,
+      holdMark: next.mark,
+      vendorShareTaken: round4((doc.vendorShareTaken ?? 0) + toHouse),
+      ...(newPhase ? { phaseStartedAt: new Date(), phaseWagered: doc.wagered, phaseWon: doc.won } : {}),
+    };
+    if (!moved) return { cycle: next, pool: holdPool(doc), house: houseHoldPool(doc) };
+  }
+  const last = doc ?? start;
+  return { cycle: cycleOf(rules, last), pool: holdPool(last), house: houseHoldPool(last) };
 }
 
 /** What the game needs to draw the next spin: see the frontend's games/shared/houseHold.ts. */
@@ -163,10 +405,11 @@ export interface HoldInfo {
   payable: number;
   /** The game's own RTP (what each bet adds to `payable`). */
   rtpPercent: number;
-  hold: null | (GameHoldRules & {
-    /** The Vendor's hold for the game: its players' bets − wins. */
+  hold: null | (GameHoldRules & HoldCycle & {
+    /** The benchmark pool: the Vendor's players' bets − wins (all games) − the house hold pool. */
     pool: number;
-    phase: "collect" | "pay";
+    /** The house hold pool (tops up a release bigger than the benchmark pool). */
+    house: number;
     targetRtp: number;
     paySpinCapPercent: number;
     paySpinMinBetX: number;
@@ -179,8 +422,9 @@ export interface HoldInfo {
 /** The most a spin of `betAmount` may pay (its bet already counted). */
 export function holdAllowance(info: HoldInfo, betAmount: number): number {
   if (!info.hold) return Math.max(info.payable, 0) + (betAmount * info.rtpPercent) / 100;
-  const pool = Math.max(info.hold.pool + betAmount, 0);
-  return info.hold.phase === "pay" ? Math.min(pool, floorCents(paySpinCap(info.hold.maxAmount, betAmount))) : pool;
+  const h = info.hold;
+  const pool = Math.max(h.pool + betAmount, 0);
+  return h.phase === "pay" ? floorCents(releaseLimit(h, h, pool, betAmount)) : pool;
 }
 
 /** Updates a HoldInfo for a spin played on it (for server-side loops like the fish game's). */
@@ -193,36 +437,38 @@ export function holdCommit(info: HoldInfo, betAmount: number, winAmount: number)
   if (!info.hold) return;
   const h = info.hold;
   h.pool = round4(h.pool + betAmount - winAmount);
-  h.phase = nextPhase(h, h.phase, h.pool);
-  h.targetRtp = holdTargetRtp(h, h.phase, h.pool);
+  for (let step = 0; step < HOLD_STAGE_COUNT * 2; step++) {
+    const { next, toHouse } = nextCycle(h, h, h.pool, h.house);
+    if (next === h || (next.stage === h.stage && next.phase === h.phase && next.mark === h.mark)) break;
+    h.pool = round4(h.pool - toHouse);
+    h.house = round4(h.house + toHouse);
+    h.stage = next.stage;
+    h.phase = next.phase;
+    h.mark = next.mark;
+  }
+  h.targetRtp = holdTargetRtp(h, h, h.pool);
 }
 
 /** What the player can win on their next spin of this game, and how the game should play. */
 export async function holdForPlayer(userId: string, gameId: string): Promise<HoldInfo> {
   const vendorId = await playerVendorId(userId);
-  const [doc, rtpPercent, rules, left] = await Promise.all([
-    holdDoc(vendorId, gameId),
-    holdRtpPercent(vendorId, gameId),
-    gameHoldRules(gameId),
-    recoveryLeft(userId),
-  ]);
+  const [doc, rtpPercent, left] = await Promise.all([holdDoc(vendorId), holdRtpPercent(vendorId, gameId), recoveryLeft(userId)]);
+  const rules = holdRulesOf(doc);
   const payable = floorCents(Math.max(doc.payable, 0));
   const recovery = left > 0 ? { left, rtpPercent: RECOVERY_RTP_PERCENT } : null;
   if (!rules) return { mode: "normal", payable, rtpPercent, hold: null, recovery };
-  const pool = round4(doc.wagered - doc.won);
-  // the phase as the hold stands now (also right after the admin switched the mode on)
-  const current = doc.phase ?? "collect";
-  const phase = nextPhase(rules, current, pool);
-  if (phase !== current) await VendorGameHold.updateOne({ _id: doc._id }, { $set: { phase } });
+  // the cycle as the hold stands now (also right after the admin switched the mode on)
+  const { cycle, pool, house } = await syncCycle({ vendorKey: doc.vendorKey, gameId: ALL_GAMES }, rules, doc);
   return {
     mode: "hold",
     payable,
     rtpPercent,
     hold: {
       ...rules,
+      ...cycle,
       pool,
-      phase,
-      targetRtp: holdTargetRtp(rules, phase, pool),
+      house,
+      targetRtp: holdTargetRtp(rules, cycle, pool),
       paySpinCapPercent: PAY_SPIN_CAP_PERCENT,
       paySpinMinBetX: PAY_SPIN_MIN_BET_X,
     },
@@ -231,10 +477,11 @@ export async function holdForPlayer(userId: string, gameId: string): Promise<Hol
 }
 
 /**
- * Settles one reported spin against the player's Vendor's hold for the game. Normal mode: adds the
- * bet's RTP share, then takes the win — never more than is payable. Game Hold mode: the hold is
- * bets − wins; the win is never more than the hold (nor, while paying back, more than
- * PAY_SPIN_CAP_PERCENT of the max amount); then the phase moves on if the hold reached the max / min.
+ * Settles one reported spin against the player's Vendor's hold (one for all its games). Normal mode: adds the
+ * bet's RTP share, then takes the win — never more than is payable. Game Hold mode: the win comes out
+ * of the benchmark pool (bets − wins − the house hold pool) and is never more than it (nor, while
+ * releasing, more than PAY_SPIN_CAP_PERCENT of the segment's release amount or what's left to
+ * release); then the cycle moves on if the segment's collect / release amount was reached.
  * Returns the win to credit (the reported win, or less).
  * A Player Reward spin (`isReward`; its win already limited to the reward) is paid in full and taken
  * out of the hold all the same — the hold can go below 0 — and doesn't count toward a recovery.
@@ -248,26 +495,24 @@ export async function settleSpinWithHold(
 ): Promise<number> {
   const vendorId = await playerVendorId(userId);
   const vendorKey = keyOf(vendorId);
-  await holdDoc(vendorId, gameId);
-  const [rtp, rules] = await Promise.all([holdRtpPercent(vendorId, gameId), gameHoldRules(gameId)]);
+  // the Vendor's one hold for all its games; the bet adds THIS game's RTP share
+  const key = { vendorKey, gameId: ALL_GAMES };
+  const [held, rtp] = await Promise.all([holdDoc(vendorId), holdRtpPercent(vendorId, gameId)]);
+  const rules = holdRulesOf(held); // this Vendor's own Game Hold setting
 
   if (isReward) {
     const win = Math.max(winAmount, 0);
     const doc = await VendorGameHold.findOneAndUpdate(
-      { vendorKey, gameId },
+      key,
       { $inc: { wagered: betAmount, won: win, payable: round4((betAmount * rtp) / 100 - win) } },
       { new: true }
     ).lean();
-    if (rules && doc) {
-      const current = doc.phase ?? "collect";
-      const phase = nextPhase(rules, current, doc.wagered - doc.won);
-      if (phase !== current) await VendorGameHold.updateOne({ vendorKey, gameId }, { $set: { phase } });
-    }
+    if (rules && doc) await syncCycle(key, rules, doc);
     return win;
   }
 
   let doc = await VendorGameHold.findOneAndUpdate(
-    { vendorKey, gameId },
+    key,
     { $inc: { wagered: betAmount, payable: round4((betAmount * rtp) / 100) } },
     { new: true }
   ).lean();
@@ -279,36 +524,35 @@ export async function settleSpinWithHold(
     for (let attempt = 0; attempt < 5 && doc; attempt++) {
       let limit: number;
       if (rules) {
-        const pool = Math.max(doc.wagered - doc.won, 0);
+        const pool = Math.max(holdPool(doc), 0);
+        const cycle = cycleOf(rules, doc);
         // A free spin (bet 0) isn't capped per spin here: its whole round was checked when it was
         // triggered (frontend games/shared/houseHold.ts) — it's only limited by the hold.
-        limit = (doc.phase ?? "collect") === "pay" && betAmount > 0 ? Math.min(pool, paySpinCap(rules.maxAmount, betAmount)) : pool;
+        limit = cycle.phase === "pay" && betAmount > 0 ? releaseLimit(rules, cycle, pool, betAmount) : pool;
       } else {
         limit = Math.max(doc.payable, 0);
       }
       const credit = Math.min(winAmount, floorCents(limit));
       if (credit <= 0) break;
-      // Game Hold: only if no other win was taken since it was read; normal: while payable covers it.
-      const cond = rules ? { vendorKey, gameId, won: doc.won } : { vendorKey, gameId, payable: { $gte: credit - 1e-6 } };
+      // Game Hold: only if no other win (nor house hold pool move) happened since it was read; normal: while payable covers it.
+      const cond = rules
+        ? { ...key, won: doc.won, vendorShareTaken: typeof doc.vendorShareTaken === "number" ? doc.vendorShareTaken : null }
+        : { ...key, payable: { $gte: credit - 1e-6 } };
       const taken = await VendorGameHold.findOneAndUpdate(cond, { $inc: { payable: -credit, won: credit } }, { new: true }).lean();
       if (taken) {
         credited = credit;
         doc = taken;
         break;
       }
-      doc = await VendorGameHold.findOne({ vendorKey, gameId }).lean();
+      doc = await VendorGameHold.findOne(key).lean();
     }
     if (credited < winAmount) {
       console.warn(`[house-hold] ${gameId} win ${winAmount} capped to ${credited} for user ${userId} (vendor ${vendorKey})`);
     }
   }
 
-  // Game Hold mode: collecting → paying back at the max, paying back → collecting at the min.
-  if (rules && doc) {
-    const current = doc.phase ?? "collect";
-    const phase = nextPhase(rules, current, doc.wagered - doc.won);
-    if (phase !== current) await VendorGameHold.updateOne({ vendorKey, gameId }, { $set: { phase } });
-  }
+  // Game Hold mode: collected the segment's amount → release; released it → house hold pool share, next segment.
+  if (rules && doc) await syncCycle(key, rules, doc);
   await noteRecoverySpin(userId, betAmount, credited);
   return credited;
 }
