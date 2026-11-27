@@ -1,5 +1,51 @@
 import { Request, Response } from "express";
+import bcrypt from "bcryptjs";
 import { User } from "../../models/User";
+import { encryptPassword } from "../../utils/passwordVault";
+import { emitVendorEvent } from "../../realtime/eventBus";
+
+/** Same rule as when a Vendor is created (vendorsController). */
+const PASSWORD_MIN_LENGTH = 8;
+const PASSWORD_MAX_LENGTH = 128;
+
+/**
+ * PUT /api/admin/profile/password { password, confirmPassword } — the logged-in Super Admin or
+ * Vendor changes ITS OWN password (no other account can be reached here). Stored like every staff
+ * password: a bcrypt hash for login + the encrypted copy the Super Admin can reveal for Vendors.
+ * A Vendor's change is announced on the Super Admin's live stream (no password in it — the Super
+ * Admin's Vendors table re-fetches through the normal API), so it shows there at once.
+ * The person stays logged in; the new password applies to the next login.
+ */
+export async function changeOwnPassword(req: Request, res: Response): Promise<void> {
+  const password = typeof req.body?.password === "string" ? req.body.password : "";
+  const confirm = typeof req.body?.confirmPassword === "string" ? req.body.confirmPassword : "";
+  if (password.length < PASSWORD_MIN_LENGTH) {
+    res.status(400).json({ error: `Password must be at least ${PASSWORD_MIN_LENGTH} characters` });
+    return;
+  }
+  if (password.length > PASSWORD_MAX_LENGTH) {
+    res.status(400).json({ error: `Password is too long (max ${PASSWORD_MAX_LENGTH} characters)` });
+    return;
+  }
+  if (password !== confirm) {
+    res.status(400).json({ error: "The passwords don't match" });
+    return;
+  }
+  const user = await User.findById(req.userId).select("role passwordHash passwordEncrypted");
+  if (!user || (user.role !== "admin" && user.role !== "vendor")) {
+    res.status(403).json({ error: "Dashboard access required" });
+    return;
+  }
+  if (await bcrypt.compare(password, user.passwordHash)) {
+    res.status(400).json({ error: "That's already your current password" });
+    return;
+  }
+  user.passwordHash = await bcrypt.hash(password, 10);
+  user.passwordEncrypted = encryptPassword(password);
+  await user.save();
+  if (user.role === "vendor") emitVendorEvent({ vendorId: String(user._id), change: "password" });
+  res.json({ ok: true });
+}
 
 /**
  * The logged-in staff account's own profile (dashboard → Profile) — the Super Admin's or a

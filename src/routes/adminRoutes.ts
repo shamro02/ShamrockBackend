@@ -1,9 +1,10 @@
 import { Router } from "express";
 import { requireAuth } from "../middleware/requireAuth";
-import { requireStaff, requireAccess, requireAdminStaff } from "../middleware/requireStaff";
+import { requireStaff, requireAccess, requireAdminStaff, requireVendorAccess } from "../middleware/requireStaff";
+import { listAnnouncements, createAnnouncement, updateAnnouncement, deleteAnnouncement } from "../controllers/announcementsController";
 import { asyncHandler } from "../utils/asyncHandler";
 import { streamEvents, getSseTicket } from "../controllers/admin/feedController";
-import { getProfile, updateProfile, updateAvatar, removeAvatar } from "../controllers/admin/profileController";
+import { getProfile, updateProfile, updateAvatar, removeAvatar, changeOwnPassword } from "../controllers/admin/profileController";
 import { getMyVendorBalance } from "../controllers/admin/vendorsController";
 import { getAdminSiteProtection, updateSiteProtection } from "../controllers/siteProtectionController";
 import { resetAllData } from "../controllers/admin/dataResetController";
@@ -46,6 +47,8 @@ router.get("/profile", asyncHandler(getProfile));
 router.patch("/profile", asyncHandler(updateProfile));
 router.put("/profile/avatar", asyncHandler(updateAvatar));
 router.delete("/profile/avatar", asyncHandler(removeAvatar));
+// own password (Profile → Change password) — every Super Admin / Vendor, only its own
+router.put("/profile/password", asyncHandler(changeOwnPassword));
 // a Vendor's own balance (what the admin assigned it to hand out) and its history
 router.get("/my-vendor-balance", asyncHandler(getMyVendorBalance));
 // players: per-action permissions in routes/admin/users.ts
@@ -64,6 +67,11 @@ router.use("/withdrawals", withdrawalsRoutes);
 // Game Hold: per game, normal play or collect-up-to-max / pay-back-down-to-min — Super Admin only
 router.use("/game-hold", requireAdminStaff, gameHoldRoutes);
 router.use("/hold-report", requireAdminStaff, holdReportRoutes);
+// Announcements: a Vendor manages its own (messages to its own players); the Super Admin views them
+router.get("/announcements", requireAccess("announcements.manage"), asyncHandler(listAnnouncements));
+router.post("/announcements", requireVendorAccess("announcements.manage"), asyncHandler(createAnnouncement));
+router.put("/announcements/:id", requireVendorAccess("announcements.manage"), asyncHandler(updateAnnouncement));
+router.delete("/announcements/:id", requireVendorAccess("announcements.manage"), asyncHandler(deleteAnnouncement));
 router.use("/stats", requireAccess("overview.view"), statsRoutes);
 router.use("/earnings", requireAccess("earnings.view"), earningsRoutes);
 router.use("/balance-report", requireAccess("balance_report.view"), balanceReportRoutes);

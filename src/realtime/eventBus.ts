@@ -52,6 +52,17 @@ export function emitBalanceEvent(payload: BalanceEvent): void {
   eventBus.emit("balance", payload);
 }
 
+/** A Vendor account changed (e.g. its password) — sent to the Super Admin's dashboard ONLY (never to
+ * Vendors' streams — see feedController.streamEvents); carries no secrets, the page re-fetches. */
+export interface VendorEvent {
+  vendorId: string;
+  change: "password";
+}
+
+export function emitVendorEvent(payload: VendorEvent): void {
+  eventBus.emit("vendor", payload);
+}
+
 export function emitPresenceEvent(payload: PresenceEvent): void {
   eventBus.emit("presence", payload);
 }
