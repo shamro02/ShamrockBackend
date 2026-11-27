@@ -1,94 +1,190 @@
 import { Router } from "express";
+import { Types } from "mongoose";
 import { asyncHandler } from "../../utils/asyncHandler";
-import { GameHoldSetting } from "../../models/GameHoldSetting";
 import { VendorGameHold } from "../../models/VendorGameHold";
 import { User } from "../../models/User";
-import { GAME_METAS } from "../gameRoutes";
-import { clearGameHoldCache, PAY_SPIN_CAP_PERCENT, PAY_SPIN_MIN_BET_X } from "../../services/houseHold";
+import {
+  ALL_GAMES,
+  DEFAULT_HOLD_STAGES,
+  HOLD_STAGE_COUNT,
+  PAY_SPIN_CAP_PERCENT,
+  PAY_SPIN_MIN_BET_X,
+  cycleOf,
+  holdPool,
+  holdRulesOf,
+  houseHoldPool,
+  logHoldPhase,
+  holdTargetRtp,
+  phaseProgress,
+  segmentPlanProblem,
+  vendorHold,
+} from "../../services/houseHold";
 
 /**
- * Dashboard → Game Hold (Super Admin only — mounted behind requireAdminStaff): per game, normal
- * play or Game Hold mode with its min / max hold and min / max RTP (models/GameHoldSetting.ts). One
- * setting per game for every Vendor; each Vendor's own hold for the game follows it.
+ * Dashboard → Game Hold (Super Admin only — mounted behind requireAdminStaff): EACH Vendor has its
+ * own setting — normal play, or Game Hold mode with its own 4 segments (collect to $ / release $ /
+ * collect and release RTP / % of what's left to the house hold pool, played in turn and then from
+ * segment 1 again) — for its benchmark pool (all its games; every game keeps its own RTP). Players
+ * without a Vendor ("none") have one too. Saved on the Vendor's hold (models/VendorGameHold.ts
+ * `setting`). services/houseHold.ts has the rules.
  */
 const router = Router();
 
-const DEFAULTS = { enabled: false, minAmount: 20, maxAmount: 1000, rtpMin: 40, rtpMax: 120 };
+const DEFAULTS = {
+  enabled: false,
+  stages: DEFAULT_HOLD_STAGES.map((st) => ({ collect: st.collect, release: st.release, collectRtp: 40, releaseRtp: 120, percent: st.percent ?? 0 })),
+};
 const round = (n: number) => Math.round(n * 100) / 100;
+const NO_VENDOR = "none";
 
-/** GET /api/admin/game-hold — every game, its setting, and each Vendor's hold for it right now. */
+type HoldDoc = Awaited<ReturnType<typeof vendorHold>>;
+const rowOf = (vendorKey: string, vendor: string, doc: HoldDoc) => {
+  const s = doc.setting;
+  const rules = holdRulesOf(doc);
+  const pool = holdPool(doc);
+  const cycle = rules ? cycleOf(rules, doc) : null;
+  const progress = rules && cycle ? phaseProgress(rules, cycle, pool) : null;
+  return {
+    vendorKey,
+    vendor,
+    /** The benchmark pool: bets − wins − the house hold pool (the money in play) */
+    hold: round(pool),
+    /** The house hold pool: what the house kept from the segments (out of play) */
+    housePool: round(houseHoldPool(doc)),
+    /** bets × each game's RTP − wins: what normal play can still pay */
+    payable: round(doc.payable),
+    phase: doc.phase ?? "collect",
+    /** Game Hold mode on: the segment (1-4), and how far its current phase has got. */
+    cycle:
+      rules && cycle && progress
+        ? {
+            stage: cycle.stage + 1,
+            phase: cycle.phase,
+            done: round(Math.max(progress.done, 0)),
+            amount: progress.amount,
+            targetRtp: round(holdTargetRtp(rules, cycle, pool)),
+          }
+        : null,
+    setting: s
+      ? {
+          enabled: !!s.enabled,
+          // each segment's own RTPs (older ones: the general rtpMin / rtpMax) and its %
+          stages: (Array.isArray(s.stages) && s.stages.length === HOLD_STAGE_COUNT ? s.stages : DEFAULT_HOLD_STAGES).map((st) => ({
+            collect: st.collect,
+            release: st.release,
+            collectRtp: typeof st.collectRtp === "number" ? st.collectRtp : s.rtpMin,
+            releaseRtp: typeof st.releaseRtp === "number" ? st.releaseRtp : s.rtpMax,
+            percent: typeof st.percent === "number" ? st.percent : 0,
+          })),
+          updatedAt: s.updatedAt ?? null,
+        }
+      : { ...DEFAULTS, updatedAt: null },
+  };
+};
+
+/** GET /api/admin/game-hold — every Vendor's pools and its own setting. */
 router.get(
   "/",
   asyncHandler(async (_req, res) => {
-    const [settings, holds, vendors] = await Promise.all([
-      GameHoldSetting.find().lean(),
-      VendorGameHold.find().select("vendorKey gameId wagered won phase").lean(),
-      User.find({ role: "vendor", deletedAt: null }).select("username").lean(),
+    const vendors = await User.find({ role: "vendor", deletedAt: null }).select("username").sort({ username: 1 }).lean();
+    const rows = await Promise.all([
+      ...vendors.map(async (v) => rowOf(String(v._id), v.username, await vendorHold(v._id))),
+      (async () => rowOf(NO_VENDOR, "No vendor", await vendorHold(null)))(),
     ]);
-    const byGame = new Map(settings.map((s) => [s.gameId, s]));
-    const vendorName = new Map(vendors.map((v) => [String(v._id), v.username]));
     res.json({
       paySpinCapPercent: PAY_SPIN_CAP_PERCENT,
       paySpinMinBetX: PAY_SPIN_MIN_BET_X,
-      games: GAME_METAS.map((m) => {
-        const s = byGame.get(m.id);
-        return {
-          gameId: m.id,
-          name: m.name,
-          setting: s
-            ? { enabled: s.enabled, minAmount: s.minAmount, maxAmount: s.maxAmount, rtpMin: s.rtpMin, rtpMax: s.rtpMax, updatedAt: s.updatedAt }
-            : { ...DEFAULTS, updatedAt: null },
-          vendors: holds
-            .filter((h) => h.gameId === m.id && (h.vendorKey === "none" || vendorName.has(h.vendorKey)))
-            .map((h) => ({
-              vendor: h.vendorKey === "none" ? "No vendor" : vendorName.get(h.vendorKey)!,
-              /** bets − wins: the hold Game Hold mode works with */
-              hold: round(h.wagered - h.won),
-              phase: h.phase ?? "collect",
-            }))
-            .sort((a, b) => a.vendor.localeCompare(b.vendor)),
-        };
-      }),
+      // players without a Vendor only when there are any bets (or a setting) for them
+      vendors: rows.filter((r) => r.vendorKey !== NO_VENDOR || r.hold !== 0 || r.payable !== 0 || r.setting.enabled),
     });
   })
 );
 
-/** PUT /api/admin/game-hold/:gameId { enabled, minAmount, maxAmount, rtpMin, rtpMax } */
+/** PUT /api/admin/game-hold/:vendorKey { enabled, stages: [{ collect, release, collectRtp, releaseRtp, percent }] × 4 }
+ * — changing only RTPs or percents keeps the segment the pool is in (they apply right away).
+ * — vendorKey is the Vendor's id, or "none" for players without a Vendor. */
 router.put(
-  "/:gameId",
+  "/:vendorKey",
   asyncHandler(async (req, res) => {
-    const { gameId } = req.params;
-    if (!GAME_METAS.some((m) => m.id === gameId)) return void res.status(404).json({ error: "Unknown game" });
+    const { vendorKey } = req.params;
+    let vendorId: Types.ObjectId | null = null;
+    if (vendorKey !== NO_VENDOR) {
+      if (!Types.ObjectId.isValid(vendorKey)) return void res.status(400).json({ error: "Invalid vendor" });
+      const vendor = await User.findOne({ _id: vendorKey, role: "vendor", deletedAt: null }).select("_id").lean();
+      if (!vendor) return void res.status(404).json({ error: "Vendor not found" });
+      vendorId = vendor._id as Types.ObjectId;
+    }
     const b = req.body ?? {};
     const enabled = b.enabled === true;
-    const nums = { minAmount: Number(b.minAmount), maxAmount: Number(b.maxAmount), rtpMin: Number(b.rtpMin), rtpMax: Number(b.rtpMax) };
-    if (Object.values(nums).some((n) => !Number.isFinite(n))) return void res.status(400).json({ error: "Every field must be a number" });
-    const { minAmount, maxAmount, rtpMin, rtpMax } = nums;
-    if (enabled) {
-      if (minAmount < 0) return void res.status(400).json({ error: "Min amount can't be below 0" });
-      if (maxAmount <= minAmount) return void res.status(400).json({ error: "Max amount must be higher than min amount" });
-      if (rtpMin < 0 || rtpMin >= 100) {
-        return void res.status(400).json({ error: "Min RTP must be from 0 to below 100%, or the hold can never grow" });
-      }
-      if (rtpMax <= 100 || rtpMax > 300) {
-        return void res.status(400).json({ error: "Max RTP must be above 100% (up to 300%), or the hold can never come down" });
-      }
+    const rawStages: unknown[] = Array.isArray(b.stages) ? b.stages : [];
+    const stages = rawStages.map((st: any) => ({
+      collect: Number(st?.collect),
+      release: Number(st?.release),
+      collectRtp: Number(st?.collectRtp),
+      releaseRtp: Number(st?.releaseRtp),
+      percent: st?.percent === undefined || st?.percent === "" ? 0 : Number(st.percent),
+    }));
+    if (stages.length !== HOLD_STAGE_COUNT) return void res.status(400).json({ error: `There must be ${HOLD_STAGE_COUNT} segments` });
+    if (!stages.flatMap((st) => [st.collect, st.release, st.collectRtp, st.releaseRtp, st.percent]).every(Number.isFinite)) {
+      return void res.status(400).json({ error: "Every field must be a number" });
     }
-    const setting = await GameHoldSetting.findOneAndUpdate(
-      { gameId },
-      { $set: { enabled, minAmount: round(minAmount), maxAmount: round(maxAmount), rtpMin: round(rtpMin), rtpMax: round(rtpMax), updatedBy: req.staff!.username } },
-      { new: true, upsert: true }
-    ).lean();
-    // Each Vendor's hold for this game carries on from where it is now (bets − wins), checked
-    // against the new min / max: at or above the max → pays back right away; at or below the min →
-    // collects; in between → keeps what it was doing (no reset).
+    const doc = await vendorHold(vendorId); // makes sure the hold exists (built from its history)
     if (enabled) {
-      const r = { minAmount: round(minAmount), maxAmount: round(maxAmount) };
-      await VendorGameHold.updateMany({ gameId, $expr: { $gte: [{ $subtract: ["$wagered", "$won"] }, r.maxAmount] } }, { $set: { phase: "pay" } });
-      await VendorGameHold.updateMany({ gameId, $expr: { $lte: [{ $subtract: ["$wagered", "$won"] }, r.minAmount] } }, { $set: { phase: "collect" } });
+      for (const [i, st] of stages.entries()) {
+        const n = i + 1;
+        if (st.collect <= 0) return void res.status(400).json({ error: `Segment ${n}: the collect amount must be above 0` });
+        if (st.release <= 0) return void res.status(400).json({ error: `Segment ${n}: the release amount must be above 0` });
+        if (st.percent < 0 || st.percent > 100) return void res.status(400).json({ error: `Segment ${n}: the % to the house hold pool must be from 0 to 100` });
+        if (st.collectRtp < 0 || st.collectRtp >= 100) {
+          return void res.status(400).json({ error: `Segment ${n}: collect RTP must be from 0 to below 100%, or the pool can never grow` });
+        }
+        if (st.releaseRtp <= 100 || st.releaseRtp > 300) {
+          return void res.status(400).json({ error: `Segment ${n}: release RTP must be above 100% (up to 300%), or the pool can never come down` });
+        }
+      }
+      // a release bigger than what the segment holds takes the rest from the house hold pool — it must have it
+      const problem = segmentPlanProblem(stages, holdPool(doc), houseHoldPool(doc));
+      if (problem) return void res.status(400).json({ error: problem });
     }
-    clearGameHoldCache();
-    res.json({ setting });
+    const setting = {
+      enabled,
+      stages: stages.map((st) => ({
+        collect: round(st.collect),
+        release: round(st.release),
+        collectRtp: round(st.collectRtp),
+        releaseRtp: round(st.releaseRtp),
+        percent: round(st.percent),
+      })),
+      // kept (segment 1's) for anything that still reads the general pair
+      rtpMin: round(stages[0].collectRtp),
+      rtpMax: round(stages[0].releaseRtp),
+      updatedBy: req.staff!.username,
+      updatedAt: new Date(),
+    };
+    // Switching it on, or changing the amounts, starts over at segment 1 with the benchmark pool as
+    // it is now. Only RTPs / percents changed (or switched off) → the cycle carries on as it was.
+    const before = doc.setting;
+    const sameStages =
+      !!before?.stages &&
+      before.stages.length === setting.stages.length &&
+      before.stages.every((st, i) => st.collect === setting.stages[i].collect && st.release === setting.stages[i].release);
+    const restart = enabled && (!before?.enabled || !sameStages);
+    // a cycle that was running is logged as cut short
+    const oldRules = holdRulesOf(doc);
+    if (restart && oldRules && typeof doc.holdMark === "number") await logHoldPhase(vendorKey, oldRules, cycleOf(oldRules, doc), doc, "restart");
+    const update = restart
+      ? {
+          setting,
+          phase: "collect" as const,
+          holdStage: 0,
+          holdMark: holdPool(doc),
+          phaseStartedAt: new Date(),
+          phaseWagered: doc.wagered,
+          phaseWon: doc.won,
+        }
+      : { setting };
+    const saved = await VendorGameHold.findOneAndUpdate({ vendorKey, gameId: ALL_GAMES }, { $set: update }, { new: true }).lean();
+    res.json({ vendor: rowOf(vendorKey, "", saved as HoldDoc) });
   })
 );
 

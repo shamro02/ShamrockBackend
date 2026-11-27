@@ -1,11 +1,13 @@
 import { Schema, model, Document } from "mongoose";
 
 /**
- * The Super Admin's "Game Hold" setting for one game (dashboard → Game Hold), the same for every
- * Vendor — each Vendor's own house hold for the game follows it (services/houseHold.ts).
+ * NO LONGER USED (kept so old data stays readable): each Vendor now has its own Game Hold setting,
+ * saved on its house hold (models/VendorGameHold.ts `setting`; routes/admin/gameHold.ts).
  *
- *  - normal (enabled = false): the game plays its own RTP; wins are only capped at the Vendor's hold.
- *  - hold (enabled = true): the Vendor's hold for the game is its players' bets − wins. The game
+ * Was: the Super Admin's "Game Hold" setting, per game and later one for all.
+ *
+ *  - normal (enabled = false): every game plays its own RTP; wins are only capped at the Vendor's hold.
+ *  - hold (enabled = true): the Vendor's hold is its players' bets − wins in all games. Every game
  *    *collects* (plays near rtpMin %) until the hold reaches maxAmount, then *pays back* (plays near
  *    rtpMax %, a spin never winning more than PAY_SPIN_CAP_PERCENT of the hold) until the hold is
  *    down to minAmount, then collects again. rtpMin must be below 100 and rtpMax above 100, or the

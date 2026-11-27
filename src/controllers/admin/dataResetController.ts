@@ -11,6 +11,7 @@ import { PlayerReward } from "../../models/PlayerReward";
 import { ForcedOutcome } from "../../models/ForcedOutcome";
 import { WithdrawalRequest } from "../../models/WithdrawalRequest";
 import { VendorGameHold } from "../../models/VendorGameHold";
+import { HoldCycleLog } from "../../models/HoldCycleLog";
 import { PlayerRecovery } from "../../models/PlayerRecovery";
 import { onJackpotAdminChange } from "../../services/jackpot";
 
@@ -24,8 +25,11 @@ import { onJackpotAdminChange } from "../../services/jackpot";
  *     so no old "force a win" fires afterwards)
  *   - each player's daily bonus counters / timer cleared (everyone can collect again)
  *   - the jackpot's collected pools → 0 (its tier maxes, pool games and modes are kept)
+ *   - every Vendor's Game Hold pools → 0 (benchmark pool, house hold pool, back at segment 1) and
+ *     the hold history; its Game Hold setting is kept
  * Kept: every account and its login / profile / Vendor / permissions / allowed games, every game
- * setting (RTP, paytables, fish, jackpot settings, lobby, inspect lock) and players' favourite games.
+ * setting (RTP, paytables, fish, jackpot, Game Hold settings, lobby, inspect lock) and players'
+ * favourite games.
  *
  * It can't be undone: the caller must type RESET and give their own password again.
  */
@@ -58,8 +62,29 @@ export async function resetAllData(req: Request, res: Response): Promise<void> {
   const bonuses = await DailyBonusClaim.deleteMany({});
   // every balance goes to 0 below, so no old withdrawal request may stay waiting
   const withdrawals = await WithdrawalRequest.deleteMany({});
-  // the spin history is gone too, so every Vendor's house hold starts again from 0
-  await VendorGameHold.deleteMany({});
+  // the spin history is gone too, so every Vendor's pools start again from 0: benchmark pool, house
+  // hold pool and segment 1 — its Game Hold setting (segments, RTPs, %s) is KEPT. The older per-game
+  // holds and the hold history (Hold Report) go.
+  await VendorGameHold.deleteMany({ gameId: { $ne: "all" } });
+  await VendorGameHold.updateMany(
+    { gameId: "all" },
+    {
+      $set: {
+        payable: 0,
+        wagered: 0,
+        won: 0,
+        vendorShareTaken: 0,
+        phase: "collect",
+        holdStage: 0,
+        holdMark: 0,
+        holdBase: null,
+        phaseStartedAt: startedAt,
+        phaseWagered: 0,
+        phaseWon: 0,
+      },
+    }
+  );
+  await HoldCycleLog.deleteMany({});
   // the rewards are gone, so is anything still being lost back from them
   await PlayerRecovery.deleteMany({});
   await JackpotState.updateMany({}, { $set: { "balances.jackpot": 0, "balances.mega": 0, "balances.major": 0, "balances.mini": 0 } });

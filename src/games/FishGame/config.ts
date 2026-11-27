@@ -10,7 +10,7 @@ export const SESSION_SWEEP_INTERVAL_MS = 30 * 1000;
  * delayed (slow network) without letting one request carry an unbounded amount of work. */
 export const MAX_HITS_PER_BATCH = 100;
 
-export const DEFAULT_RTP_PERCENT = 95;
+export const DEFAULT_RTP_PERCENT = 75; // was 95 until 2026-11-24
 export const MIN_RTP_PERCENT = 50;
 export const MAX_RTP_PERCENT = 99;
 

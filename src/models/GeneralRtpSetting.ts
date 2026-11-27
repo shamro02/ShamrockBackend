@@ -21,7 +21,7 @@ export interface IGeneralRtpSetting extends Document {
 const generalRtpSettingSchema = new Schema<IGeneralRtpSetting>(
   {
     key: { type: String, required: true, unique: true, default: "general" },
-    targetRtpPercent: { type: Number, default: 85 },
+    targetRtpPercent: { type: Number, default: 75 },
     windowDays: { type: Number, default: 30 },
     locked: { type: [String], default: [] },
     generalLocked: { type: Boolean, default: true },
