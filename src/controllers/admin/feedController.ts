@@ -188,7 +188,8 @@ export async function streamEvents(req: Request, res: Response): Promise<void> {
   }
 
   if (user.role === "admin") {
-    registerSseClient(req, res, eventBus, ["spin", "balance", "presence"]);
+    // + "vendor": Vendor account changes (e.g. a new password) — the Super Admin only
+    registerSseClient(req, res, eventBus, ["spin", "balance", "presence", "vendor"]);
     return;
   }
 

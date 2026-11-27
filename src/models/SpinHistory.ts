@@ -2,6 +2,7 @@ import { Schema, model, Document, Types } from "mongoose";
 import { recordPoolBet } from "../services/jackpot";
 import { playerVendorId } from "../services/vendorAccess";
 import { feedTier } from "../gameTiers";
+import { recordRankSpin } from "../services/rankPoints";
 
 export interface ISpinHistory extends Document {
   userId: Types.ObjectId;
@@ -41,6 +42,8 @@ const spinHistorySchema = new Schema<ISpinHistory>({
 // Every recorded spin on a pool game feeds the shared jackpot pool — hooked here once rather
 // than in each game's /spin-log route. Only fires on create (isNew), never on later updates.
 spinHistorySchema.index({ vendorId: 1, createdAt: -1 });
+// home page Leaderboard: each player's biggest win (controllers/leaderboardController.ts)
+spinHistorySchema.index({ userId: 1, winAmount: -1 });
 
 spinHistorySchema.pre("save", async function () {
   this.$locals.isNewSpin = this.isNew;
@@ -53,6 +56,8 @@ spinHistorySchema.pre("save", async function () {
 spinHistorySchema.post("save", function (doc) {
   if (!doc.$locals.isNewSpin) return;
   recordPoolBet(doc.gameId, doc.betAmount);
+  // ranking: Rank Points for this spin (services/rankPoints.ts — skips forced / reward spins)
+  recordRankSpin(doc);
 });
 
 export const SpinHistory = model<ISpinHistory>("SpinHistory", spinHistorySchema);

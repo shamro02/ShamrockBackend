@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { User, type DailyBonusPending } from "../models/User";
 import { BalanceAdjustment } from "../models/BalanceAdjustment";
 import { DailyBonusClaim } from "../models/DailyBonusClaim";
+import { recordRankDailyBonus } from "../services/rankPoints";
 import { emitBalanceEvent } from "../realtime/eventBus";
 import { DAILY_BONUS_BOX_COUNT, DAILY_BONUS_COOLDOWN_MS, dealDailyBonusBoard, nextDailyBonusAt, settleDailyBonusBoard } from "../services/dailyBonus";
 
@@ -173,6 +174,8 @@ export async function collectDailyBonus(req: Request, res: Response): Promise<vo
     balanceAfter: updatedUser.balance,
     board: pending.board.map((b) => ({ kind: b.kind, amount: b.amount })),
   });
+  // ranking: +5 Rank Points for collecting the daily bonus (services/rankPoints.ts)
+  recordRankDailyBonus(updatedUser._id, claimedAt);
 
   if (won > 0) {
     const previousBalance = updatedUser.balance - won;

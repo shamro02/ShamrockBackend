@@ -6,6 +6,7 @@ import { BET_LEVELS, SESSION_SWEEP_INTERVAL_MS, SESSION_TIMEOUT_MS } from "./con
 import { getCachedFishConfig, rollKill } from "./engine";
 import { playerVendorId } from "../../services/vendorAccess";
 import { fishGameMeta } from "./meta";
+import { recordRankFish } from "../../services/rankPoints";
 import { holdAllowance, holdCommit, holdForPlayer, settleSpinWithHold } from "../../services/houseHold";
 
 export interface HitInput {
@@ -158,6 +159,8 @@ export async function processBatch(
       const wagered = accepted.reduce((s, t) => s + t.wagered, 0);
       const won = accepted.reduce((s, t) => s + t.won, 0);
       await settleSpinWithHold(String(session.userId), fishGameMeta.id, roundCents(wagered), roundCents(won), false);
+      // ranking: Rank Points for the fish wagered (services/rankPoints.ts)
+      recordRankFish(session.userId, roundCents(wagered));
     }
 
     const inc: Record<string, number> = { hits: 0, kills: 0, wagered: 0, won: 0 };
