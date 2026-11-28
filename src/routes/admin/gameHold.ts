@@ -7,6 +7,7 @@ import {
   ALL_GAMES,
   DEFAULT_HOLD_STAGES,
   HOLD_STAGE_COUNT,
+  savedStages,
   PAY_SPIN_CAP_PERCENT,
   PAY_SPIN_MIN_BET_X,
   cycleOf,
@@ -16,13 +17,12 @@ import {
   logHoldPhase,
   holdTargetRtp,
   phaseProgress,
-  segmentPlanProblem,
   vendorHold,
 } from "../../services/houseHold";
 
 /**
  * Dashboard → Game Hold (Super Admin only — mounted behind requireAdminStaff): EACH Vendor has its
- * own setting — normal play, or Game Hold mode with its own 4 segments (collect to $ / release $ /
+ * own setting — normal play, or Game Hold mode with its own HOLD_STAGE_COUNT (7) segments (collect to $ / release $ /
  * collect and release RTP / % of what's left to the house hold pool, played in turn and then from
  * segment 1 again) — for its benchmark pool (all its games; every game keeps its own RTP). Players
  * without a Vendor ("none") have one too. Saved on the Vendor's hold (models/VendorGameHold.ts
@@ -54,7 +54,7 @@ const rowOf = (vendorKey: string, vendor: string, doc: HoldDoc) => {
     /** bets × each game's RTP − wins: what normal play can still pay */
     payable: round(doc.payable),
     phase: doc.phase ?? "collect",
-    /** Game Hold mode on: the segment (1-4), and how far its current phase has got. */
+    /** Game Hold mode on: the segment (1-7), and how far its current phase has got. */
     cycle:
       rules && cycle && progress
         ? {
@@ -68,17 +68,20 @@ const rowOf = (vendorKey: string, vendor: string, doc: HoldDoc) => {
     setting: s
       ? {
           enabled: !!s.enabled,
-          // each segment's own RTPs (older ones: the general rtpMin / rtpMax) and its %
-          stages: (Array.isArray(s.stages) && s.stages.length === HOLD_STAGE_COUNT ? s.stages : DEFAULT_HOLD_STAGES).map((st) => ({
+          // each segment's own RTPs (older ones: the general rtpMin / rtpMax) and its %. Saved with
+          // fewer segments (from when there were 4): the rest filled with the defaults to edit.
+          stages: [...savedStages(s.stages), ...DEFAULT_HOLD_STAGES.slice(savedStages(s.stages).length)].map((st) => ({
             collect: st.collect,
             release: st.release,
             collectRtp: typeof st.collectRtp === "number" ? st.collectRtp : s.rtpMin,
             releaseRtp: typeof st.releaseRtp === "number" ? st.releaseRtp : s.rtpMax,
             percent: typeof st.percent === "number" ? st.percent : 0,
           })),
+          /** How many segments the saved setting plays (fewer than HOLD_STAGE_COUNT: saved before there were that many). */
+          savedSegments: savedStages(s.stages).length,
           updatedAt: s.updatedAt ?? null,
         }
-      : { ...DEFAULTS, updatedAt: null },
+      : { ...DEFAULTS, savedSegments: HOLD_STAGE_COUNT, updatedAt: null },
   };
 };
 
@@ -142,9 +145,8 @@ router.put(
           return void res.status(400).json({ error: `Segment ${n}: release RTP must be above 100% (up to 300%), or the pool can never come down` });
         }
       }
-      // a release bigger than what the segment holds takes the rest from the house hold pool — it must have it
-      const problem = segmentPlanProblem(stages, holdPool(doc), houseHoldPool(doc));
-      if (problem) return void res.status(400).json({ error: problem });
+      // a release bigger than what the segment holds takes the rest from the house hold pool — even
+      // below 0, so there's nothing to check here
     }
     const setting = {
       enabled,
