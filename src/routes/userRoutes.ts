@@ -3,6 +3,8 @@ import { getBalance, getSpinHistory, getBalanceHistory, claimDemoCredits } from 
 import { collectDailyBonus, getDailyBonus, pickDailyBonusBox } from "../controllers/dailyBonusController";
 import { requireAuth } from "../middleware/requireAuth";
 import { getFavorites, setFavorite } from "../controllers/favoritesController";
+import { getMyAnnouncements, markAnnouncementsRead, clearAnnouncements } from "../controllers/announcementsController";
+import { getLeaderboard, getMyLevel } from "../controllers/leaderboardController";
 import { playerBlockedGames } from "../services/vendorAccess";
 import { claimReward, hasOpenReward } from "../services/playerRewards";
 import { asyncHandler } from "../utils/asyncHandler";
@@ -35,6 +37,14 @@ router.get(
     res.json({ blockedGames: await playerBlockedGames(req.userId!) });
   })
 );
+/** Announcements from the player's own Vendor (home page megaphone) and marking them read. */
+router.get("/announcements", asyncHandler(getMyAnnouncements));
+router.post("/announcements/read", asyncHandler(markAnnouncementsRead));
+router.post("/announcements/clear", asyncHandler(clearAnnouncements));
+/** Leaderboard (weekly / monthly / all-time Rank Points, biggest wins) — the player's own Vendor only. */
+router.get("/leaderboard", asyncHandler(getLeaderboard));
+/** The player's level (tier from all-time Rank Points) for the home page header. */
+router.get("/level", asyncHandler(getMyLevel));
 /** Favourite games (♥ on the home page cards; the footer's "Favorites" shows only these). */
 router.get("/favorites", asyncHandler(getFavorites));
 router.put("/favorites/:gameId", asyncHandler(setFavorite));

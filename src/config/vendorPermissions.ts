@@ -25,6 +25,8 @@ export const VENDOR_PERMISSION_KEYS = [
   "live_feed.view",
   // Game control (the Vendor's own players)
   "force_outcome.manage",
+  // Messages to the Vendor's own players (home page megaphone)
+  "announcements.manage",
   // Site-wide game & site settings (every player)
   "jackpot.manage",
   "lobby_games.manage",
@@ -54,6 +56,7 @@ export const DEFAULT_VENDOR_PERMISSIONS: VendorPermission[] = [
   "players.delete",
   "balance.add",
   "balance.remove",
+  "announcements.manage",
 ];
 
 /** Known keys only, without duplicates, in the list's order — or null if anything is unknown.
