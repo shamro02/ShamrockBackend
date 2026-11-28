@@ -137,10 +137,9 @@ export async function vendorHold(vendorId: Types.ObjectId | null) {
 //            (carried in as much or more → nothing to collect). The games play near its collectRtp;
 //   release: exactly the segment's release amount is paid back, near its releaseRtp — never more,
 //            whatever the pool holds. A release bigger than the pool takes the difference from the house
-//            hold pool when it starts (as much as that has: the admin page won't save segments that
-//            would need more);
+//            hold pool when it starts — all of it, so the house hold pool may go below 0;
 //   then:    the segment's `percent` of what's left goes to the house hold pool, the rest carries into
-//            the next segment (after segment 4: segment 1).
+//            the next segment (after the last segment: segment 1).
 
 export interface HoldStage {
   collect: number;
@@ -153,13 +152,22 @@ export interface HoldStage {
   percent?: number | null;
 }
 
-export const HOLD_STAGE_COUNT = 4;
+export const HOLD_STAGE_COUNT = 7;
 export const DEFAULT_HOLD_STAGES: HoldStage[] = [
   { collect: 100, release: 50, percent: 0 },
   { collect: 200, release: 120, percent: 0 },
   { collect: 300, release: 180, percent: 0 },
   { collect: 500, release: 300, percent: 0 },
+  { collect: 700, release: 420, percent: 0 },
+  { collect: 1000, release: 600, percent: 0 },
+  { collect: 1500, release: 900, percent: 0 },
 ];
+
+/** The segments a setting plays: as saved (settings saved with fewer segments, from before there
+ * were HOLD_STAGE_COUNT, keep playing those until the admin saves all HOLD_STAGE_COUNT), or the defaults when it has none. */
+export function savedStages(stages: HoldStage[] | null | undefined): HoldStage[] {
+  return Array.isArray(stages) && stages.length > 0 && stages.length <= HOLD_STAGE_COUNT ? stages : DEFAULT_HOLD_STAGES;
+}
 /** While releasing, one paid spin never wins more than this % of the segment's release amount (e.g.
  * 20% of $120 = $24), nor more than is left to release — so it spreads over many spins and players. */
 export const PAY_SPIN_CAP_PERCENT = 20;
@@ -198,7 +206,7 @@ export function holdRulesOf(doc: { setting?: SettingLike } | null): GameHoldRule
   const s = doc?.setting;
   if (!s || !s.enabled) return null;
   const num = (v: number | null | undefined, fallback: number) => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
-  const stages = (Array.isArray(s.stages) && s.stages.length === HOLD_STAGE_COUNT ? s.stages : DEFAULT_HOLD_STAGES).map((st) => ({
+  const stages = savedStages(s.stages).map((st) => ({
     collect: st.collect,
     release: st.release,
     collectRtp: num(st.collectRtp, s.rtpMin),
@@ -218,8 +226,8 @@ export function houseHoldPool(doc: { vendorShareTaken?: number | null }): number
   return round4(doc.vendorShareTaken ?? 0);
 }
 
-/** What this release pays back: the segment's release amount (less only if the house hold pool
- * couldn't top the benchmark pool up to it). */
+/** What this release pays back: the segment's release amount (the house hold pool tops the
+ * benchmark pool up to it, so it's always all of it). */
 function releaseAmount(rules: GameHoldRules, c: HoldCycle): number {
   return round4(Math.min(rules.stages[c.stage].release, Math.max(c.mark, 0)));
 }
@@ -235,7 +243,7 @@ export function phaseProgress(rules: GameHoldRules, c: HoldCycle, pool: number):
  * The cycle after the benchmark pool changed to `pool` (`house` = the house hold pool). `toHouse` is
  * what moves to the house hold pool (negative: from it):
  *  - collect done → the release starts; a release bigger than the pool is topped up from the house
- *    hold pool (as much as it has) — toHouse < 0;
+ *    hold pool (all of it, even below 0) — toHouse < 0;
  *  - release done → the segment's percent of what's left goes to the house hold pool, the rest
  *    carries into the next segment — toHouse ≥ 0.
  * `next` is `c` itself when nothing moved.
@@ -245,40 +253,12 @@ export function nextCycle(rules: GameHoldRules, c: HoldCycle, pool: number, hous
   if (done < amount - 1e-6) return { next: c, toHouse: 0 };
   const st = rules.stages[c.stage];
   if (c.phase === "collect") {
-    const topUp = round4(Math.min(Math.max(st.release - pool, 0), Math.max(house, 0)));
+    // a release bigger than the pool: the house hold pool tops it up — it may go below 0
+    const topUp = round4(Math.max(st.release - pool, 0));
     return { next: { stage: c.stage, phase: "pay", mark: round4(pool + topUp) }, toHouse: -topUp };
   }
   const keep = round4((Math.max(pool, 0) * st.percent) / 100);
   return { next: { stage: (c.stage + 1) % rules.stages.length, phase: "collect", mark: round4(pool - keep) }, toHouse: keep };
-}
-
-/**
- * The admin page's check: plays the segments twice from `pool` / `house` (segment 1, every collect
- * reaching just its amount) and says which release would need more from the house hold pool than it
- * would have then — or null.
- */
-export function segmentPlanProblem(stages: { collect: number; release: number; percent: number }[], pool: number, house: number): string | null {
-  const r2 = (n: number) => Math.round(n * 100) / 100;
-  let p = Math.max(pool, 0);
-  let h = Math.max(house, 0);
-  for (let loop = 0; loop < 2; loop++) {
-    for (const [i, st] of stages.entries()) {
-      p = Math.max(p, st.collect);
-      if (st.release > p + 1e-6) {
-        const need = st.release - p;
-        if (need > h + 1e-6) {
-          return `Segment ${i + 1}: it releases ${r2(st.release)} but would hold only ${r2(p)}, and the house hold pool would have ${r2(h)} — not the ${r2(need)} more it needs`;
-        }
-        h -= need;
-        p += need;
-      }
-      p -= st.release;
-      const keep = (p * st.percent) / 100;
-      h += keep;
-      p -= keep;
-    }
-  }
-  return null;
 }
 
 /** The RTP % the games should play at right now. */

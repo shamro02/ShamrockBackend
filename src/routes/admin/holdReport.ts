@@ -5,7 +5,7 @@ import { User } from "../../models/User";
 import { SpinHistory } from "../../models/SpinHistory";
 import { BalanceAdjustment } from "../../models/BalanceAdjustment";
 import { HoldCycleLog } from "../../models/HoldCycleLog";
-import { cycleOf, holdPool, holdRulesOf, holdTargetRtp, houseHoldPool, phaseProgress, vendorHold } from "../../services/houseHold";
+import { HOLD_STAGE_COUNT, cycleOf, holdPool, holdRulesOf, holdTargetRtp, houseHoldPool, phaseProgress, vendorHold } from "../../services/houseHold";
 
 /**
  * Dashboard → Hold Report (Super Admin only). Everything from the real records for one Vendor:
@@ -80,7 +80,8 @@ router.get(
     const logMatch: Record<string, unknown> = { vendorKey };
     if (since) logMatch.endedAt = { $gte: since };
     const logs = await HoldCycleLog.find(logMatch).sort({ endedAt: -1 }).limit(500).lean();
-    const perStage = [1, 2, 3, 4].map((stage) => ({ stage, collects: 0, releases: 0, collected: 0, released: 0, toHouse: 0, fromHouse: 0 }));
+    // one row per segment (all HOLD_STAGE_COUNT, even before a vendor has saved them all)
+    const perStage = Array.from({ length: HOLD_STAGE_COUNT }, (_, i) => i + 1).map((stage) => ({ stage, collects: 0, releases: 0, collected: 0, released: 0, toHouse: 0, fromHouse: 0 }));
     let collected = 0;
     let released = 0;
     let toHouse = 0;
