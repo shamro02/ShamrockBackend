@@ -65,7 +65,7 @@ async function main() {
   }
   const b = await User.updateMany({}, { $set: { balance: 0 } });
   console.log(`Balance set to 0 on ${b.modifiedCount} account(s)`);
-  await JackpotState.updateMany({}, { $set: { "balances.jackpot": 0, "balances.mega": 0, "balances.major": 0, "balances.mini": 0 } });
+  await JackpotState.updateMany({}, { $set: { "balances.jackpot": 0, "balances.major": 0, "balances.minor": 0, "balances.mini": 0, "seedIn.jackpot": 0, "seedIn.major": 0, "seedIn.minor": 0, "seedIn.mini": 0 } });
   console.log("Jackpot pool collected amounts set to 0");
   console.log("\nDone. Restart the backend so it drops anything it had cached (jackpot pool, open Fish visits).");
   await mongoose.disconnect();

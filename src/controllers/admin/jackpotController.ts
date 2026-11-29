@@ -11,11 +11,11 @@ import {
   listPoolPlayers,
   loadJackpotState,
   onJackpotAdminChange,
-  wagerPerMinute,
-} from "../../services/jackpot";
+  wagerPerMinute, NON_SLOT_GAMES } from "../../services/jackpot";
 
 /** Fish Game isn't a spin-based game, so it can't take part in the pool. */
-const EXCLUDED_POOL_GAMES = new Set(["fish-game"]);
+// the jackpot is for the slot games only (services/jackpot.ts NON_SLOT_GAMES)
+const EXCLUDED_POOL_GAMES = NON_SLOT_GAMES;
 const VALID_TIERS = new Set<string>(JACKPOT_TIERS);
 
 async function usernamesById(ids: (string | null | undefined)[]): Promise<Map<string, string>> {
@@ -57,6 +57,7 @@ export async function getJackpotOverview(_req: Request, res: Response): Promise<
     settings: {
       amounts: state.amounts,
       baseContributionPercent: state.baseContributionPercent,
+      shares: state.shares ?? { jackpot: 25, major: 25, minor: 25, mini: 25 },
       poolGames: state.poolGames,
     },
     contributionPercent: getCurrentContributionPercent(),
@@ -74,7 +75,11 @@ export async function getJackpotOverview(_req: Request, res: Response): Promise<
           username: autoUser ? (names.get(autoUser) ?? null) : null,
         },
         amount: state.amounts[key],
-        balance: state.balances[key],
+        // the admin sees what bets collected; the house seed on top is shown apart
+        balance: Math.max(0, Math.round((state.balances[key] - (state.seedIn?.[key] ?? 0)) * 100) / 100),
+        seed: Math.round((state.seedIn?.[key] ?? 0) * 100) / 100,
+        /** What a winner would get right now: collected + seed. */
+        total: Math.round(state.balances[key] * 100) / 100,
         fillPercent: state.amounts[key] > 0 ? Math.min(100, (state.balances[key] / state.amounts[key]) * 100) : 100,
         minutesToFull: estimateMinutesToFull(key),
         hit: hit
@@ -98,7 +103,7 @@ export async function getJackpotOverview(_req: Request, res: Response): Promise<
 }
 
 export async function updateJackpotSettings(req: Request, res: Response): Promise<void> {
-  const { amounts, baseContributionPercent, poolGames } = req.body ?? {};
+  const { amounts, baseContributionPercent, poolGames, shares } = req.body ?? {};
 
   if (!amounts || typeof amounts !== "object" || !JACKPOT_TIERS.every((t) => Number.isFinite(amounts[t]) && amounts[t] > 0)) {
     res.status(400).json({ error: "Every tier needs a positive max" });
@@ -107,6 +112,23 @@ export async function updateJackpotSettings(req: Request, res: Response): Promis
   if (!Number.isFinite(baseContributionPercent) || baseContributionPercent < 0 || baseContributionPercent > 50) {
     res.status(400).json({ error: "baseContributionPercent must be between 0 and 50" });
     return;
+  }
+  // the contribution's split between the tiers: each 0-100 %, adding up to 100
+  const cleanShares =
+    shares && typeof shares === "object"
+      ? Object.fromEntries(JACKPOT_TIERS.map((t) => [t, Math.round(Number(shares[t]) * 100) / 100]))
+      : null;
+  if (cleanShares) {
+    const values = JACKPOT_TIERS.map((t) => cleanShares[t]);
+    if (!values.every((v) => Number.isFinite(v) && v >= 0 && v <= 100)) {
+      res.status(400).json({ error: "Each tier's share must be from 0 to 100%" });
+      return;
+    }
+    const sum = values.reduce((a, b) => a + b, 0);
+    if (Math.abs(sum - 100) > 0.01) {
+      res.status(400).json({ error: `The tiers' shares must add up to 100% (now ${Math.round(sum * 100) / 100}%)` });
+      return;
+    }
   }
   if (!Array.isArray(poolGames) || !poolGames.every((g) => typeof g === "string")) {
     res.status(400).json({ error: "poolGames must be an array of game slugs" });
@@ -120,6 +142,7 @@ export async function updateJackpotSettings(req: Request, res: Response): Promis
       $set: {
         amounts: cleanAmounts,
         baseContributionPercent,
+        ...(cleanShares ? { shares: cleanShares } : {}),
         poolGames: [...new Set(poolGames as string[])].filter((g) => !EXCLUDED_POOL_GAMES.has(g)),
       },
     },
@@ -141,7 +164,7 @@ export async function createJackpotHit(req: Request, res: Response): Promise<voi
   const { tier, scheduledAt, winnerMode, userId } = req.body ?? {};
 
   if (typeof tier !== "string" || !VALID_TIERS.has(tier)) {
-    res.status(400).json({ error: "tier must be one of jackpot, mega, major, mini" });
+    res.status(400).json({ error: "tier must be one of jackpot, major, minor, mini" });
     return;
   }
   const date = parseFutureDate(scheduledAt);
@@ -250,7 +273,7 @@ export async function updateJackpotAuto(req: Request, res: Response): Promise<vo
   const { enabled, userId } = req.body ?? {};
 
   if (!VALID_TIERS.has(tier)) {
-    res.status(400).json({ error: "tier must be one of jackpot, mega, major, mini" });
+    res.status(400).json({ error: "tier must be one of jackpot, major, minor, mini" });
     return;
   }
   if (typeof enabled !== "boolean") {
@@ -317,6 +340,8 @@ export async function listJackpotHistory(_req: Request, res: Response): Promise<
       tier: h.tier,
       label: JACKPOT_TIER_LABELS[h.tier],
       amount: h.amount,
+      /** Of `amount`, the tier's house seed (the rest came from bets). */
+      seedAmount: h.seedAmount ?? 0,
       winnerMode: h.winnerMode,
       trigger: h.trigger ?? "date",
       userId: h.userId ? String(h.userId) : null,

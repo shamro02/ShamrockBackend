@@ -16,7 +16,7 @@ import { secureRandomInt } from "../utils/rng";
 import { StreamClient, listStreamClients, sendFrame, sseFrame } from "../realtime/jackpotStream";
 
 /**
- * The shared four-tier jackpot pool (Jackpot / Mega / Major / Mini).
+ * The shared four-tier jackpot pool (Jackpot / Major / Minor / Mini).
  *
  * - Funding: every bet on a pool game puts the admin's contribution % of the bet into the pool,
  *   split equally between the tiers that aren't full yet (4 filling → 25% each, 3 → 33.33%, ...).
@@ -58,7 +58,7 @@ const startedAt = Date.now();
 
 const round4 = (n: number) => Math.round(n * 10_000) / 10_000;
 const floor2 = (n: number) => Math.floor(n * 100 + 1e-6) / 100;
-const zeroTiers = (): JackpotTierValues => ({ jackpot: 0, mega: 0, major: 0, mini: 0 });
+const zeroTiers = (): JackpotTierValues => ({ jackpot: 0, major: 0, minor: 0, mini: 0 });
 
 function toActiveHit(hit: IJackpotHit): ActiveHit {
   return {
@@ -73,7 +73,42 @@ function toActiveHit(hit: IJackpotHit): ActiveHit {
   };
 }
 
+/** A tier is full: player bets have filled it to its max. A hit only pays a full tier — so the
+ * winner always gets exactly the max, the prize every banner shows. */
+function tierFull(tier: JackpotTierKey, s: IJackpotState): boolean {
+  return floor2(s.balances[tier]) >= floor2(s.amounts[tier]) - 0.005;
+}
+
+/**
+ * The tiers were renamed (Mega → Major, Major → Minor). Moves stored data over, once: the pool
+ * document's amounts / balances / Auto, and every jackpot hit's tier. Safe to run again: each hit is
+ * marked when moved, and the pool document only when it's done.
+ */
+let tierNamesChecked = false;
+async function migrateTierNames(): Promise<void> {
+  if (tierNamesChecked) return;
+  const col = JackpotState.collection;
+  const raw = (await col.findOne({ key: JACKPOT_STATE_KEY })) as Record<string, any> | null;
+  // hits first (old "major" before old "mega", each marked so it's never moved twice)
+  const hits = JackpotHit.collection;
+  await hits.updateMany({ tier: "major", tierNamesV2: { $ne: true } }, { $set: { tier: "minor", tierNamesV2: true } });
+  await hits.updateMany({ tier: "mega", tierNamesV2: { $ne: true } }, { $set: { tier: "major", tierNamesV2: true } });
+  await hits.updateMany({ tierNamesV2: { $ne: true } }, { $set: { tierNamesV2: true } });
+  if (raw && raw.tierNames !== 2) {
+    const move = (v: Record<string, any> | undefined, empty: unknown) =>
+      v ? { jackpot: v.jackpot ?? empty, major: v.mega ?? empty, minor: v.major ?? empty, mini: v.mini ?? empty } : undefined;
+    const set: Record<string, unknown> = { tierNames: 2 };
+    if (raw.amounts) set.amounts = move(raw.amounts, 0);
+    if (raw.balances) set.balances = move(raw.balances, 0);
+    if (raw.auto) set.auto = move(raw.auto, { enabled: false, userId: null });
+    await col.updateOne({ key: JACKPOT_STATE_KEY, tierNames: { $ne: 2 } }, { $set: set });
+    console.warn("[jackpot] tiers renamed: Mega → Major, Major → Minor (stored data moved over)");
+  }
+  tierNamesChecked = true;
+}
+
 export async function loadJackpotState(): Promise<IJackpotState> {
+  await migrateTierNames();
   const loaded = await JackpotState.findOneAndUpdate(
     { key: JACKPOT_STATE_KEY },
     { $setOnInsert: { key: JACKPOT_STATE_KEY } },
@@ -105,8 +140,17 @@ export function getCurrentContributionPercent(): number {
   return s.baseContributionPercent;
 }
 
+/** The jackpot is for the slot games only — Keno and the Fish game are never in the pool. */
+export const NON_SLOT_GAMES = new Set(["hexa-keno", "super-keno-balls", "fish-game"]);
+
 export function isPoolGame(gameId: string): boolean {
-  return !!state && state.poolGames.includes(gameId);
+  return !!state && !NON_SLOT_GAMES.has(gameId) && state.poolGames.includes(gameId);
+}
+
+/** A tier about to be paid: its hit is locked (its winner fixed) and the tier is full (a hit only
+ * pays a full tier). Every player's banner shows it "in progress" until the winner collects. */
+function tierInProgress(tier: JackpotTierKey): boolean {
+  return !!state && tierFull(tier, state) && activeHits.some((h) => h.tier === tier && h.status === "locked");
 }
 
 // --- Who's playing ---------------------------------------------------------------------------
@@ -144,8 +188,9 @@ function activeHitFor(tier: JackpotTierKey): ActiveHit | undefined {
   return activeHits.find((h) => h.tier === tier);
 }
 
-/** Splits a contribution equally between the tiers that still have room, without pushing any
- * tier past its max: a tier that fills up passes the rest of its share on to the others.
+/** Splits a contribution between the tiers that still have room by the admin's shares (`shares`,
+ * in %; equal when unset), without pushing any tier past its max: a full tier's share goes to the
+ * others in their own proportions, and a tier that fills up passes the rest of its part on.
  * Whatever no tier has room for is dropped (only on the bet that fills the last tier). */
 function splitContribution(total: number, s: IJackpotState): JackpotTierValues {
   const split = zeroTiers();
@@ -156,9 +201,13 @@ function splitContribution(total: number, s: IJackpotState): JackpotTierValues {
   for (let pass = 0; pass < JACKPOT_TIERS.length && remaining > 1e-6; pass++) {
     const open = JACKPOT_TIERS.filter((t) => room(t) > 0);
     if (open.length === 0) break;
-    const share = remaining / open.length;
+    const weight = (t: JackpotTierKey) => Math.max(s.shares?.[t] ?? 25, 0);
+    const weightSum = open.reduce((sum, t) => sum + weight(t), 0);
+    // the open tiers' shares (all 0: equally)
+    const partOf = (t: JackpotTierKey) => (weightSum > 0 ? weight(t) / weightSum : 1 / open.length);
+    const toPlace = remaining;
     for (const tier of open) {
-      const add = Math.min(room(tier), share);
+      const add = Math.min(room(tier), toPlace * partOf(tier));
       split[tier] += add;
       remaining -= add;
     }
@@ -237,7 +286,7 @@ export function estimateMinutesToFull(tier: JackpotTierKey): number | null {
  * % its base game must give up. */
 function poolSnapshot(): {
   inPool: true;
-  tiers: { key: JackpotTierKey; label: string; amount: number; max: number }[];
+  tiers: { key: JackpotTierKey; label: string; amount: number; max: number; inProgress: boolean }[];
   contributionPercent: number;
 } | null {
   const s = state;
@@ -249,6 +298,7 @@ function poolSnapshot(): {
       label: JACKPOT_TIER_LABELS[key],
       amount: floor2(s.balances[key]),
       max: s.amounts[key],
+      inProgress: tierInProgress(key),
     })),
     contributionPercent: getCurrentContributionPercent(),
   };
@@ -294,7 +344,8 @@ export function findDeliverableHit(userId: string, gameId: string): ActiveHit | 
         h.userId === userId &&
         !h.paymentFailed &&
         h.scheduledAt.getTime() <= now &&
-        floor2(s.balances[h.tier]) >= MIN_PAYOUT
+        // its tier must be full: a date hit whose time has come waits until bets have filled it
+        tierFull(h.tier, s)
     ) ?? null
   );
 }
@@ -371,6 +422,7 @@ async function startAutoHits(): Promise<void> {
   }
   if (started) {
     await refreshActiveHits();
+    scheduleBroadcast();
     pushPendingHits();
   }
 }
@@ -398,6 +450,8 @@ async function tick(): Promise<void> {
 
   await refreshActiveHits();
   await startAutoHits();
+  // every banner follows: a tier whose hit just locked now shows "in progress"
+  scheduleBroadcast();
   pushPendingHits();
 }
 
@@ -455,28 +509,32 @@ export async function claimHit(userId: string, hitId: string, gameId: string): P
   // Read from the DB, not the cache: the cache can be a contribution or two ahead of it. The exact
   // stored value is what gets debited — rounding it first could ask for a fraction of a cent more
   // than the tier holds (e.g. 25.499999999999996 → 25.50) and the debit would never match.
-  const current = await JackpotState.findOne({ key: JACKPOT_STATE_KEY }).select("balances").lean();
+  const current = await JackpotState.findOne({ key: JACKPOT_STATE_KEY }).select("balances seedIn").lean();
   const raw = current?.balances?.[hit.tier] ?? 0;
+  /** The tier's house seed — paid out with it, so the tier's seed part goes back to 0. */
+  const seedPart = Math.min(current?.seedIn?.[hit.tier] ?? 0, raw);
   const amount = Math.round(raw * 100) / 100;
   if (amount < MIN_PAYOUT) return fail("The tier has nothing collected to pay");
+  // only a full tier pays (the banner's prize): not full yet — it's offered again once it is
+  if (state && floor2(raw) < floor2(state.amounts[hit.tier]) - 0.005) return { ok: false, reason: "The tier isn't full yet" };
 
   const balanceField = `balances.${hit.tier}`;
   const debited = await JackpotState.updateOne(
     { key: JACKPOT_STATE_KEY, [balanceField]: { $gte: raw } },
-    { $inc: { [balanceField]: -raw } }
+    { $inc: { [balanceField]: -raw }, $set: { [`seedIn.${hit.tier}`]: 0 } }
   );
   if (debited.modifiedCount === 0) return fail("The tier balance changed while paying — retry");
 
   const paid = await JackpotHit.findOneAndUpdate(
     { _id: hit._id, userId, status: "locked" },
     {
-      $set: { status: "paid", paidAt: new Date(), gameId, amount },
+      $set: { status: "paid", paidAt: new Date(), gameId, amount, seedAmount: Math.round(seedPart * 100) / 100 },
       $push: { attempts: { at: new Date(), gameId, ok: true, amount, reason: null } },
     },
     { new: true }
   );
   if (!paid) {
-    await JackpotState.updateOne({ key: JACKPOT_STATE_KEY }, { $inc: { [balanceField]: raw } });
+    await JackpotState.updateOne({ key: JACKPOT_STATE_KEY }, { $inc: { [balanceField]: raw, [`seedIn.${hit.tier}`]: seedPart } });
     return fail("The hit changed while paying — retry");
   }
 
@@ -505,7 +563,10 @@ export async function claimHit(userId: string, hitId: string, gameId: string): P
     )
     .catch(() => {});
 
-  if (state) state.balances[hit.tier] = round4(Math.max(0, state.balances[hit.tier] - raw));
+  if (state) {
+    state.balances[hit.tier] = round4(Math.max(0, state.balances[hit.tier] - raw));
+    if (state.seedIn) state.seedIn[hit.tier] = 0;
+  }
   activeHits = activeHits.filter((h) => h.id !== hitId);
   scheduleBroadcast();
   return { ok: true, hit: paid };
