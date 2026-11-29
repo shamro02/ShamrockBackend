@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import { IUser, User, UserRole } from "../models/User";
 import { signToken } from "../utils/jwt";
+import { touchActivity } from "../services/playerIdle";
 import { env } from "../config/env";
 
 function publicUser(user: {
@@ -78,6 +79,8 @@ export async function login(req: Request, res: Response): Promise<void> {
   }
 
   await syncAdminRole(user);
+  // a fresh login starts a fresh 5-minute idle clock (services/playerIdle.ts)
+  if (user.role === "user") await touchActivity(user._id, null, true);
 
   const token = signToken({ userId: String(user._id) });
   res.json({ token, user: publicUser(user) });

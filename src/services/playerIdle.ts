@@ -1,0 +1,67 @@
+import { Request } from "express";
+import { Types } from "mongoose";
+import { User } from "../models/User";
+
+/**
+ * Players are logged out after 5 minutes without activity (home page and games).
+ *
+ * The browser does the visible part (frontEnd src/auth/IdleLogout.tsx: a 30-second warning, then
+ * logout). The server enforces it too, so a login left idle can't keep being used:
+ *   - `lastActiveAt` on the player is set at login, by the browser's "still active" signal
+ *     (POST /api/users/activity, sent about once a minute while the player really is active), and
+ *     by any action the player sends (a POST/PUT/DELETE such as a spin) — but NOT by the page's
+ *     automatic background requests (GETs like balance or announcements polling, and the
+ *     in-game heartbeat), which would otherwise keep an idle player logged in forever;
+ *   - requireAuth rejects a player whose lastActiveAt is older than IDLE_LIMIT_MS + GRACE_MS with
+ *     401 { code: "IDLE_TIMEOUT" }, and the browser logs out.
+ * Only role "user" (players). The Super Admin and Vendors are not affected.
+ */
+
+export const IDLE_LIMIT_MS = 5 * 60_000;
+/** The signal comes about once a minute, so allow for one late signal before the server says no. */
+export const GRACE_MS = 90_000;
+/** Don't write lastActiveAt more often than this for one player. */
+const WRITE_EVERY_MS = 30_000;
+
+export const IDLE_TIMEOUT_CODE = "IDLE_TIMEOUT";
+
+/** Is this player past the idle limit? (A player never seen yet — e.g. logged in before this
+ * existed — is not; their clock starts now.) */
+export function isIdleExpired(lastActiveAt: Date | null | undefined, now = Date.now()): boolean {
+  return !!lastActiveAt && now - lastActiveAt.getTime() > IDLE_LIMIT_MS + GRACE_MS;
+}
+
+/** Requests that count as the player doing something: anything that isn't a plain read, except
+ * the automatic in-game heartbeat and reports of past play (which the browser may re-send long
+ * after the spin — live play is covered by the browser's activity signal instead). */
+export function countsAsActivity(req: Request): boolean {
+  if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return false;
+  if (settlesPastPlay(req)) return false;
+  return !/\/api\/users\/in-game(\/|$)/.test(req.originalUrl);
+}
+
+/**
+ * Requests that settle play which has ALREADY happened — never refused for being idle (the login
+ * itself is still checked). The browser re-sends a spin report that didn't get through, and a
+ * refused one is dropped for good (frontEnd api/spinLogQueue.ts), so refusing it here would lose a
+ * spin the player really played, and its balance change. Starting new play is still refused.
+ *   - a slot spin's report: POST /api/games/<id>/spin-log
+ *   - the Fish game's hits and the end of a visit: POST /api/games/fish-game/session/<id>/hits|end
+ *   - a jackpot win being claimed: POST /api/jackpot/claim
+ */
+export function settlesPastPlay(req: Request): boolean {
+  if (req.method !== "POST") return false;
+  const path = req.originalUrl.split("?")[0];
+  return (
+    /^\/api\/games\/[^/]+\/spin-log$/.test(path) ||
+    /^\/api\/games\/fish-game\/session\/[^/]+\/(hits|end)$/.test(path) ||
+    path === "/api/jackpot/claim"
+  );
+}
+
+/** Record activity now (skipped when it was recorded very recently, to keep DB writes low). */
+export async function touchActivity(userId: string | Types.ObjectId, lastActiveAt: Date | null | undefined, force = false): Promise<void> {
+  const now = Date.now();
+  if (!force && lastActiveAt && now - lastActiveAt.getTime() < WRITE_EVERY_MS) return;
+  await User.updateOne({ _id: userId }, { $set: { lastActiveAt: new Date(now) } });
+}

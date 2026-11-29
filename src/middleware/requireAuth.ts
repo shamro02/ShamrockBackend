@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import { verifyToken } from "../utils/jwt";
 import { User } from "../models/User";
 import { markActive } from "../realtime/presence";
+import { IDLE_TIMEOUT_CODE, countsAsActivity, isIdleExpired, settlesPastPlay, touchActivity } from "../services/playerIdle";
 
 export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   const header = req.headers.authorization;
@@ -21,10 +22,20 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   }
 
   try {
-    const user = await User.findById(userId).select("disabled deletedAt").lean();
+    const user = await User.findById(userId).select("disabled deletedAt role lastActiveAt").lean();
     if (!user || user.disabled || user.deletedAt) {
       res.status(401).json({ error: "Account is no longer active" });
       return;
+    }
+    // Players: logged out after 5 minutes without activity (services/playerIdle.ts).
+    if (user.role === "user") {
+      // (a report of play that already happened is never refused — see settlesPastPlay)
+      if (isIdleExpired(user.lastActiveAt) && !settlesPastPlay(req)) {
+        res.status(401).json({ error: "Logged out after 5 minutes of inactivity", code: IDLE_TIMEOUT_CODE });
+        return;
+      }
+      // first request since this existed: start their clock; a player action: record it
+      if (!user.lastActiveAt || countsAsActivity(req)) await touchActivity(userId, user.lastActiveAt);
     }
     req.userId = userId;
     markActive(userId);
