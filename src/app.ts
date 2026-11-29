@@ -74,6 +74,12 @@ export function createApp(): Express {
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
     console.error("[error]", err);
 
+    // a spin report whose bet the balance doesn't cover (services/spinBalance.ts) — the browser
+    // shows `balance`, the real one
+    if (err?.name === "InsufficientBalanceError") {
+      res.status(400).json({ error: "Insufficient balance", balance: err.balance });
+      return;
+    }
     if (err?.name === "CastError") {
       res.status(400).json({ error: "Invalid id" });
       return;

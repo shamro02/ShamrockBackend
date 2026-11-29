@@ -72,7 +72,7 @@ export async function records(req: Request, res: Response): Promise<void> {
   const filter: Record<string, unknown> = { status: "paid" };
   if (typeof tier === "string" && tier !== "total") {
     if (!(JACKPOT_TIERS as readonly string[]).includes(tier)) {
-      res.status(400).json({ error: "tier must be total, jackpot, mega, major or mini" });
+      res.status(400).json({ error: "tier must be total, jackpot, major, minor or mini" });
       return;
     }
     filter.tier = tier;

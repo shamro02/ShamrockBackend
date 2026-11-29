@@ -6,6 +6,7 @@ import { gameAccessGuard, isGameBlockedForPlayer, playerVendorId, tokenUserId } 
 import { SERVER_RTP_CONFIG_GAMES } from "./admin/rtpConfig";
 import { Router, Request, Response, NextFunction } from "express";
 import { SpinLogReceipt } from "../models/SpinLogReceipt";
+import { balanceShortFor } from "../services/spinBalance";
 import shamrockSpinRoutes from "../games/ShamrockSpin/routes";
 import { shamrockSpinMeta } from "../games/ShamrockSpin/meta";
 import cashMachineRoutes from "../games/CashMachine/routes";
@@ -132,17 +133,28 @@ router.get(
  * Spin reports carry the browser's own id for the spin (clientSpinId); the browser re-sends a
  * report that failed (frontEnd api/spinLogQueue.ts). A report already recorded is answered "ok"
  * without recording it again — so a retry can never count a spin (or move a balance) twice.
+ *
+ * A report whose bet the player's balance doesn't cover is refused (400, with the real balance)
+ * before anything is recorded — not in the Game Hold, not in the history. The balance update itself
+ * checks it again atomically (services/spinBalance.ts), for two reports arriving at once.
  */
 const inProgress = new Set<string>();
 router.post(
   "/:gameId/spin-log",
   asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
     const id = req.body?.clientSpinId;
-    if (typeof id !== "string" || id.length < 8 || id.length > 80) return next();
-    if (inProgress.has(id) || (await SpinLogReceipt.exists({ clientSpinId: id }))) {
+    const hasId = typeof id === "string" && id.length >= 8 && id.length <= 80;
+    if (hasId && (inProgress.has(id) || (await SpinLogReceipt.exists({ clientSpinId: id })))) {
       res.json({ ok: true, duplicate: true });
       return;
     }
+    const userId = tokenUserId(req);
+    const short = userId ? await balanceShortFor(userId, Number(req.body?.betAmount)) : null;
+    if (short !== null) {
+      res.status(400).json({ error: "Insufficient balance", balance: short });
+      return;
+    }
+    if (!hasId) return next();
     inProgress.add(id);
     res.on("finish", () => {
       const userId = tokenUserId(req);

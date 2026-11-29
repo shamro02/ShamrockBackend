@@ -30,6 +30,8 @@ export interface IJackpotHit extends Document {
   _id: Types.ObjectId;
   tier: JackpotTierKey;
   amount: number;
+  /** Paid hits: how much of `amount` was the tier's house seed (the rest came from bets). */
+  seedAmount: number;
   scheduledAt: Date;
   winnerMode: JackpotWinnerMode;
   trigger: JackpotHitTrigger;
@@ -45,6 +47,7 @@ export interface IJackpotHit extends Document {
   attempts: JackpotPayoutAttempt[];
   /** The admin who scheduled it; null for Auto hits. */
   createdBy: Types.ObjectId | null;
+  tierNamesV2: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -53,6 +56,7 @@ const jackpotHitSchema = new Schema<IJackpotHit>(
   {
     tier: { type: String, enum: JACKPOT_TIERS, required: true },
     amount: { type: Number, required: true, min: 0 },
+    seedAmount: { type: Number, default: 0 },
     scheduledAt: { type: Date, required: true },
     winnerMode: { type: String, enum: ["random", "player"], required: true },
     trigger: { type: String, enum: ["date", "auto"], default: "date" },
@@ -78,6 +82,9 @@ const jackpotHitSchema = new Schema<IJackpotHit>(
       default: [],
     },
     createdBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    /** Its tier is under the new names (jackpot / major / minor / mini) — see services/jackpot.ts
+     * migrateTierNames; hits made before the rename don't have it until they're moved over. */
+    tierNamesV2: { type: Boolean, default: true },
   },
   { timestamps: true }
 );
