@@ -457,6 +457,23 @@ export async function holdForPlayer(userId: string, gameId: string): Promise<Hol
 }
 
 /**
+ * A Player Reward's "get back" part (services/playerRewards.ts, once the reward is fully paid): moves
+ * `amount` from the vendor's benchmark pool to its house hold pool — fair to every player, nobody's
+ * odds change. Collecting: the segment then has that much more to collect from normal play before it
+ * releases. Releasing: it counts as part of the release (that much less is paid back to players).
+ */
+export async function rewardGetBack(vendorId: Types.ObjectId | string | null, amount: number): Promise<void> {
+  const add = round4(amount);
+  if (!(add > 0)) return;
+  const vid = vendorId ? new Types.ObjectId(String(vendorId)) : null;
+  await vendorHold(vid); // makes sure the hold exists
+  const key = { vendorKey: keyOf(vid), gameId: ALL_GAMES };
+  const doc = await VendorGameHold.findOneAndUpdate(key, { $inc: { vendorShareTaken: add } }, { new: true }).lean();
+  const rules = holdRulesOf(doc);
+  if (rules && doc) await syncCycle(key, rules, doc);
+}
+
+/**
  * Settles one reported spin against the player's Vendor's hold (one for all its games). Normal mode: adds the
  * bet's RTP share, then takes the win — never more than is payable. Game Hold mode: the win comes out
  * of the benchmark pool (bets − wins − the house hold pool) and is never more than it (nor, while
@@ -481,10 +498,13 @@ export async function settleSpinWithHold(
   const rules = holdRulesOf(held); // this Vendor's own Game Hold setting
 
   if (isReward) {
+    // A Player Reward is paid from the vendor's HOUSE HOLD POOL, not its benchmark pool: counted as
+    // won (bets − wins) and taken from the house hold pool together, so the benchmark pool — and its
+    // collect / release cycle — doesn't move. The house hold pool may go below 0.
     const win = Math.max(winAmount, 0);
     const doc = await VendorGameHold.findOneAndUpdate(
       key,
-      { $inc: { wagered: betAmount, won: win, payable: round4((betAmount * rtp) / 100 - win) } },
+      { $inc: { wagered: betAmount, won: win, vendorShareTaken: -win, payable: round4((betAmount * rtp) / 100 - win) } },
       { new: true }
     ).lean();
     if (rules && doc) await syncCycle(key, rules, doc);

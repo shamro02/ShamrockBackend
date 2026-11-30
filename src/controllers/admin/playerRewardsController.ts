@@ -70,15 +70,23 @@ export async function listPlayerRewards(req: Request, res: Response): Promise<vo
 }
 
 /**
- * Body: { userId, amount, keepAmount?, note? } — money (e.g. 25 = $25.00). keepAmount (optional):
- * how much of the reward the player keeps; once it's paid they lose the rest back at a low RTP
- * (services/playerRecovery.ts). Empty, or the whole amount = no recovery.
+ * Body: { userId, amount, getBack?, note? } — money (e.g. 25 = $25.00). The reward is paid from the
+ * player's vendor's house hold pool. getBack (optional): how much of it goes back to the house hold
+ * pool once it's paid — from the vendor's benchmark pool (services/houseHold.ts rewardGetBack), the
+ * player's own play stays normal. (keepAmount = amount − getBack, also accepted.)
  */
 export async function createPlayerReward(req: Request, res: Response): Promise<void> {
   const { userId, note } = req.body ?? {};
   const amount = cents(Number(req.body?.amount));
+  const rawGetBack = req.body?.getBack;
   const rawKeep = req.body?.keepAmount;
-  const keep = rawKeep === undefined || rawKeep === null || rawKeep === "" ? null : cents(Number(rawKeep));
+  const getBack = rawGetBack === undefined || rawGetBack === null || rawGetBack === "" ? null : cents(Number(rawGetBack));
+  if (getBack !== null && (!Number.isFinite(getBack) || getBack < 0 || getBack > amount)) {
+    res.status(400).json({ error: "Get back must be from 0 up to the reward amount" });
+    return;
+  }
+  const keep =
+    getBack !== null ? cents(amount - getBack) : rawKeep === undefined || rawKeep === null || rawKeep === "" ? null : cents(Number(rawKeep));
   if (keep !== null && (!Number.isFinite(keep) || keep < 0 || keep > amount)) {
     res.status(400).json({ error: "Minimum (keep) must be from 0 up to the reward amount" });
     return;
