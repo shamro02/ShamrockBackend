@@ -1,6 +1,6 @@
 import { Types } from "mongoose";
 import { PlayerReward, IPlayerReward } from "../models/PlayerReward";
-import { startRecovery } from "./playerRecovery";
+import { rewardGetBack } from "./houseHold";
 
 /** Games whose free spins can pay a reward (the frontend has the reward round for these). */
 export const REWARD_GAMES = new Set([
@@ -89,9 +89,10 @@ export async function creditRewardSpin(userId: string, rewardId: unknown, winAmo
     { new: true }
   );
   if (!updated) return null;
-  // Fully paid now: the part the player doesn't keep is lost back from here on.
+  // Fully paid now: the "get back" part (amount − keep) moves from the vendor's benchmark pool to its
+  // house hold pool — the player then plays completely normally (services/houseHold.ts rewardGetBack).
   if (updated.status === "paid" && updated.keepAmount !== null && updated.keepAmount !== undefined) {
-    await startRecovery(userId, updated.amount - updated.keepAmount);
+    await rewardGetBack(updated.vendorId ?? null, updated.amount - updated.keepAmount);
   }
   return { win, rewardId: reward._id };
 }
