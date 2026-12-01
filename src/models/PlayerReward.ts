@@ -23,8 +23,11 @@ export interface IPlayerReward extends Document {
   /** How much of it the player keeps: once it's paid, the rest (amount − keep) is lost back at a low
    * RTP (services/playerRecovery.ts). null = no recovery, they keep it all. */
   keepAmount: number | null;
-  /** Credited so far. */
+  /** Credited so far (a boost: the player's net gain so far). */
   paid: number;
+  /** Delivered by a boost (services/rewardBoost.ts): the player's slot games play at this RTP % until
+   * they've gained the amount. null = an older reward, paid by a free-spins round. */
+  boostRtp: number | null;
   note: string | null;
   status: PlayerRewardStatus;
   /** The game that paid (or is paying) it. */
@@ -44,6 +47,7 @@ const playerRewardSchema = new Schema<IPlayerReward>(
     amount: { type: Number, required: true },
     keepAmount: { type: Number, default: null },
     paid: { type: Number, required: true, default: 0 },
+    boostRtp: { type: Number, default: null },
     note: { type: String, default: null, trim: true, maxlength: 200 },
     status: { type: String, enum: ["pending", "active", "paid", "cancelled"], required: true, default: "pending" },
     gameId: { type: String, default: null },
