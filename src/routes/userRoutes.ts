@@ -15,6 +15,12 @@ const router = Router();
 
 router.use(requireAuth);
 router.get("/balance", asyncHandler(getBalance));
+/** "Still active" signal from the browser while the player really is doing something (about once a
+ * minute) — requireAuth above records it. Players are logged out after 5 idle minutes
+ * (services/playerIdle.ts). */
+router.post("/activity", (_req, res) => {
+  res.status(204).send();
+});
 /** Player Rewards: whether one is waiting (the game asks now and then), and — on the spin that
  * starts the reward round — claiming it for a game (returns what's left to pay). */
 router.get(
