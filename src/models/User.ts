@@ -31,6 +31,8 @@ export interface IUser extends Document {
   avatar: string | null;
   disabled: boolean;
   deletedAt: Date | null;
+  /** Players: when they last did something (services/playerIdle.ts — logged out after 5 idle minutes). */
+  lastActiveAt?: Date | null;
   createdAt: Date;
   /** Daily bonus (see services/dailyBonus.ts): the hidden board of today's round while it's being
    * played (null when no round is open), the box indexes opened so far, and when the last round
@@ -84,6 +86,7 @@ const userSchema = new Schema<IUser>({
   avatar: { type: String, default: null },
   disabled: { type: Boolean, required: true, default: false },
   deletedAt: { type: Date, default: null },
+  lastActiveAt: { type: Date, default: null },
   createdAt: { type: Date, default: () => new Date() },
   dailyBonusBoard: {
     type: [{ _id: false, kind: { type: String, enum: ["prize", "empty", "retry"], required: true }, amount: { type: Number, required: true } }],
