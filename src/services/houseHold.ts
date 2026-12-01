@@ -8,7 +8,7 @@ import { FishSession } from "../models/FishSession";
 import { FishGameConfig } from "../models/FishGameConfig";
 import { playerVendorId } from "./vendorAccess";
 import { noteRecoverySpin, recoveryLeft, RECOVERY_RTP_PERCENT } from "./playerRecovery";
-import { activeBoost, countBoostSpin, BOOST_BIG_LEFT_X, BOOST_LOSS_PERCENT } from "./rewardBoost";
+import { activeBoost, countBoostSpin, BOOST_LOSS_PERCENT, BOOST_OVERSHOOT_X } from "./rewardBoost";
 import { NON_SLOT_GAMES } from "./jackpot";
 
 /**
@@ -400,9 +400,16 @@ export interface HoldInfo {
    * until `left` is lost — ahead of the game's own RTP and of Game Hold mode. */
   recovery: null | { left: number; rtpPercent: number };
   /** A Player Reward being given by a boost (services/rewardBoost.ts): steer toward `rtpPercent` with
-   * about `lossPercent` % of spins losing, never paying more than `left`; free-spins rounds more often
-   * while `left` is more than `bigLeftX` × the bet. */
-  boost?: null | { left: number; rtpPercent: number; lossPercent: number; bigLeftX: number };
+   * about `lossPercent` % of spins losing, never paying more than `left` (the finishing win: up to
+   * `overshootX` × the bet over); `freeSpinsPercent` % of its wins as free-spins rounds. */
+  boost?: null | {
+    left: number;
+    amount: number;
+    rtpPercent: number;
+    lossPercent: number;
+    freeSpinsPercent: number;
+    overshootX: number;
+  };
 }
 
 /** The most a spin of `betAmount` may pay (its bet already counted). */
@@ -449,7 +456,14 @@ export async function holdForPlayer(userId: string, gameId: string): Promise<Hol
   const recovery = left > 0 ? { left, rtpPercent: RECOVERY_RTP_PERCENT } : null;
   // a reward being given: the game steers this player's spins toward it (ahead of everything else)
   const boost = boosting && boosting.left > 0
-    ? { left: boosting.left, rtpPercent: boosting.rtpPercent, lossPercent: BOOST_LOSS_PERCENT, bigLeftX: BOOST_BIG_LEFT_X }
+    ? {
+        left: boosting.left,
+        amount: boosting.amount,
+        rtpPercent: boosting.rtpPercent,
+        lossPercent: BOOST_LOSS_PERCENT,
+        freeSpinsPercent: boosting.freeSpinsPercent,
+        overshootX: BOOST_OVERSHOOT_X,
+      }
     : null;
   if (!rules) return { mode: "normal", payable, rtpPercent, hold: null, recovery, boost };
   // the cycle as the hold stands now (also right after the admin switched the mode on)
@@ -519,8 +533,10 @@ export async function settleSpinWithHold(
   if (!isReward && !NON_SLOT_GAMES.has(gameId)) {
     const boost = await activeBoost(userId);
     if (boost) {
-      const credited = Math.round(Math.max(0, Math.min(winAmount, betAmount + boost.left)) * 100) / 100;
-      const net = Math.round((credited - betAmount) * 100) / 100;
+      // the finishing win may go a little over (slots can't hit an exact amount): that bit is a normal
+      // win, from the benchmark pool; the reward part comes from the house hold pool
+      const credited = Math.round(Math.max(0, Math.min(winAmount, betAmount + boost.left + betAmount * BOOST_OVERSHOOT_X)) * 100) / 100;
+      const net = Math.round(Math.min(credited - betAmount, boost.left) * 100) / 100;
       const { counted, finished } = await countBoostSpin(boost, gameId, net);
       if (counted) {
         const doc = await VendorGameHold.findOneAndUpdate(
