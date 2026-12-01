@@ -4,7 +4,7 @@ import { PlayerReward } from "../../models/PlayerReward";
 import { User } from "../../models/User";
 import { REWARD_GAMES } from "../../services/playerRewards";
 import { recoveriesOf, RECOVERY_IDLE_DAYS, RECOVERY_RTP_PERCENT } from "../../services/playerRecovery";
-import { DEFAULT_BOOST_RTP } from "../../services/rewardBoost";
+import { DEFAULT_BOOST_RTP, DEFAULT_FREE_SPINS_PERCENT } from "../../services/rewardBoost";
 
 /**
  * Player Rewards (Super Admin only — mounted behind requireAdminStaff): give a player a one-time
@@ -99,6 +99,13 @@ export async function createPlayerReward(req: Request, res: Response): Promise<v
     res.status(400).json({ error: "Boost RTP must be above 100% (up to 500%)" });
     return;
   }
+  // how often (%) the boost's wins come as free-spins rounds (default 30)
+  const rawFs = req.body?.freeSpinsPercent;
+  const freeSpinsPercent = rawFs === undefined || rawFs === null || rawFs === "" ? DEFAULT_FREE_SPINS_PERCENT : Math.round(Number(rawFs));
+  if (!Number.isFinite(freeSpinsPercent) || freeSpinsPercent < 0 || freeSpinsPercent > 100) {
+    res.status(400).json({ error: "Free spins % must be from 0 to 100" });
+    return;
+  }
   if (typeof userId !== "string" || !Types.ObjectId.isValid(userId)) {
     res.status(400).json({ error: "Pick a player" });
     return;
@@ -121,6 +128,7 @@ export async function createPlayerReward(req: Request, res: Response): Promise<v
     vendorId: player.vendorId ?? null,
     amount,
     boostRtp,
+    freeSpinsPercent,
     // keeping it all = nothing to lose back
     keepAmount: keep !== null && keep < amount ? keep : null,
     note: typeof note === "string" && note.trim() ? note.trim() : null,

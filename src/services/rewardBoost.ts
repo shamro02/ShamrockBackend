@@ -16,8 +16,11 @@ import { PlayerReward } from "../models/PlayerReward";
 export const BOOST_LOSS_PERCENT = 50;
 /** Default boost RTP for a new reward. */
 export const DEFAULT_BOOST_RTP = 150;
-/** While more than this many × the bet is left to give, free-spins rounds trigger more often. */
-export const BOOST_BIG_LEFT_X = 50;
+/** Default for how often (%) a boost's wins come as free-spins rounds. */
+export const DEFAULT_FREE_SPINS_PERCENT = 30;
+/** The win that finishes a boost may go over what's left by up to this many × the bet (slots can't
+ * hit an exact amount) — that bit is paid like a normal win, from the benchmark pool. */
+export const BOOST_OVERSHOOT_X = 1;
 
 const cents = (n: number) => Math.round(n * 100) / 100;
 
@@ -30,13 +33,14 @@ export interface ActiveBoost {
   /** Still to give (amount − net gain so far). */
   left: number;
   rtpPercent: number;
+  freeSpinsPercent: number;
 }
 
 /** The player's boost reward still being given (the oldest), or null. */
 export async function activeBoost(userId: string | Types.ObjectId): Promise<ActiveBoost | null> {
   const r = await PlayerReward.findOne({ userId, status: { $in: ["pending", "active"] }, boostRtp: { $ne: null } })
     .sort({ createdAt: 1 })
-    .select("vendorId amount paid keepAmount boostRtp")
+    .select("vendorId amount paid keepAmount boostRtp freeSpinsPercent")
     .lean();
   if (!r || typeof r.boostRtp !== "number") return null;
   return {
@@ -47,6 +51,7 @@ export async function activeBoost(userId: string | Types.ObjectId): Promise<Acti
     keepAmount: r.keepAmount ?? null,
     left: cents(r.amount - r.paid),
     rtpPercent: r.boostRtp,
+    freeSpinsPercent: typeof r.freeSpinsPercent === "number" ? r.freeSpinsPercent : DEFAULT_FREE_SPINS_PERCENT,
   };
 }
 

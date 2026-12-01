@@ -28,6 +28,8 @@ export interface IPlayerReward extends Document {
   /** Delivered by a boost (services/rewardBoost.ts): the player's slot games play at this RTP % until
    * they've gained the amount. null = an older reward, paid by a free-spins round. */
   boostRtp: number | null;
+  /** A boost: how often (%) the wins it gives come as free-spins rounds (null: the default). */
+  freeSpinsPercent: number | null;
   note: string | null;
   status: PlayerRewardStatus;
   /** The game that paid (or is paying) it. */
@@ -48,6 +50,7 @@ const playerRewardSchema = new Schema<IPlayerReward>(
     keepAmount: { type: Number, default: null },
     paid: { type: Number, required: true, default: 0 },
     boostRtp: { type: Number, default: null },
+    freeSpinsPercent: { type: Number, default: null },
     note: { type: String, default: null, trim: true, maxlength: 200 },
     status: { type: String, enum: ["pending", "active", "paid", "cancelled"], required: true, default: "pending" },
     gameId: { type: String, default: null },
