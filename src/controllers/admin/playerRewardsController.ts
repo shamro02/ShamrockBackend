@@ -4,6 +4,7 @@ import { PlayerReward } from "../../models/PlayerReward";
 import { User } from "../../models/User";
 import { REWARD_GAMES } from "../../services/playerRewards";
 import { recoveriesOf, RECOVERY_IDLE_DAYS, RECOVERY_RTP_PERCENT } from "../../services/playerRecovery";
+import { DEFAULT_BOOST_RTP } from "../../services/rewardBoost";
 
 /**
  * Player Rewards (Super Admin only — mounted behind requireAdminStaff): give a player a one-time
@@ -91,6 +92,13 @@ export async function createPlayerReward(req: Request, res: Response): Promise<v
     res.status(400).json({ error: "Minimum (keep) must be from 0 up to the reward amount" });
     return;
   }
+  // the boost RTP the player's slot games play at until they've gained the reward (default 150)
+  const rawBoost = req.body?.boostRtp;
+  const boostRtp = rawBoost === undefined || rawBoost === null || rawBoost === "" ? DEFAULT_BOOST_RTP : Math.round(Number(rawBoost) * 10) / 10;
+  if (!Number.isFinite(boostRtp) || boostRtp <= 100 || boostRtp > 500) {
+    res.status(400).json({ error: "Boost RTP must be above 100% (up to 500%)" });
+    return;
+  }
   if (typeof userId !== "string" || !Types.ObjectId.isValid(userId)) {
     res.status(400).json({ error: "Pick a player" });
     return;
@@ -112,6 +120,7 @@ export async function createPlayerReward(req: Request, res: Response): Promise<v
     userId: player._id,
     vendorId: player.vendorId ?? null,
     amount,
+    boostRtp,
     // keeping it all = nothing to lose back
     keepAmount: keep !== null && keep < amount ? keep : null,
     note: typeof note === "string" && note.trim() ? note.trim() : null,

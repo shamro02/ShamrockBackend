@@ -8,6 +8,8 @@ import { FishSession } from "../models/FishSession";
 import { FishGameConfig } from "../models/FishGameConfig";
 import { playerVendorId } from "./vendorAccess";
 import { noteRecoverySpin, recoveryLeft, RECOVERY_RTP_PERCENT } from "./playerRecovery";
+import { activeBoost, countBoostSpin, BOOST_BIG_LEFT_X, BOOST_LOSS_PERCENT } from "./rewardBoost";
+import { NON_SLOT_GAMES } from "./jackpot";
 
 /**
  * Each Vendor has ONE house hold for all its games (models/VendorGameHold.ts, gameId ALL_GAMES):
@@ -397,6 +399,10 @@ export interface HoldInfo {
   /** The player is losing back a Player Reward (services/playerRecovery.ts): play at `rtpPercent`
    * until `left` is lost — ahead of the game's own RTP and of Game Hold mode. */
   recovery: null | { left: number; rtpPercent: number };
+  /** A Player Reward being given by a boost (services/rewardBoost.ts): steer toward `rtpPercent` with
+   * about `lossPercent` % of spins losing, never paying more than `left`; free-spins rounds more often
+   * while `left` is more than `bigLeftX` × the bet. */
+  boost?: null | { left: number; rtpPercent: number; lossPercent: number; bigLeftX: number };
 }
 
 /** The most a spin of `betAmount` may pay (its bet already counted). */
@@ -432,11 +438,20 @@ export function holdCommit(info: HoldInfo, betAmount: number, winAmount: number)
 /** What the player can win on their next spin of this game, and how the game should play. */
 export async function holdForPlayer(userId: string, gameId: string): Promise<HoldInfo> {
   const vendorId = await playerVendorId(userId);
-  const [doc, rtpPercent, left] = await Promise.all([holdDoc(vendorId), holdRtpPercent(vendorId, gameId), recoveryLeft(userId)]);
+  const [doc, rtpPercent, left, boosting] = await Promise.all([
+    holdDoc(vendorId),
+    holdRtpPercent(vendorId, gameId),
+    recoveryLeft(userId),
+    NON_SLOT_GAMES.has(gameId) ? Promise.resolve(null) : activeBoost(userId),
+  ]);
   const rules = holdRulesOf(doc);
   const payable = floorCents(Math.max(doc.payable, 0));
   const recovery = left > 0 ? { left, rtpPercent: RECOVERY_RTP_PERCENT } : null;
-  if (!rules) return { mode: "normal", payable, rtpPercent, hold: null, recovery };
+  // a reward being given: the game steers this player's spins toward it (ahead of everything else)
+  const boost = boosting && boosting.left > 0
+    ? { left: boosting.left, rtpPercent: boosting.rtpPercent, lossPercent: BOOST_LOSS_PERCENT, bigLeftX: BOOST_BIG_LEFT_X }
+    : null;
+  if (!rules) return { mode: "normal", payable, rtpPercent, hold: null, recovery, boost };
   // the cycle as the hold stands now (also right after the admin switched the mode on)
   const { cycle, pool, house } = await syncCycle({ vendorKey: doc.vendorKey, gameId: ALL_GAMES }, rules, doc);
   return {
@@ -453,6 +468,7 @@ export async function holdForPlayer(userId: string, gameId: string): Promise<Hol
       paySpinMinBetX: PAY_SPIN_MIN_BET_X,
     },
     recovery,
+    boost,
   };
 }
 
@@ -496,6 +512,29 @@ export async function settleSpinWithHold(
   const key = { vendorKey, gameId: ALL_GAMES };
   const [held, rtp] = await Promise.all([holdDoc(vendorId), holdRtpPercent(vendorId, gameId)]);
   const rules = holdRulesOf(held); // this Vendor's own Game Hold setting
+
+  // A Player Reward being given by a boost (services/rewardBoost.ts), slot games only: the win is
+  // capped at what's left of it, the spin counts toward it, and it's paid from the vendor's HOUSE
+  // HOLD POOL — the benchmark pool (and its cycle) doesn't move. Fully given: its get-back runs.
+  if (!isReward && !NON_SLOT_GAMES.has(gameId)) {
+    const boost = await activeBoost(userId);
+    if (boost) {
+      const credited = Math.round(Math.max(0, Math.min(winAmount, betAmount + boost.left)) * 100) / 100;
+      const net = Math.round((credited - betAmount) * 100) / 100;
+      const { counted, finished } = await countBoostSpin(boost, gameId, net);
+      if (counted) {
+        const doc = await VendorGameHold.findOneAndUpdate(
+          key,
+          { $inc: { wagered: betAmount, won: credited, vendorShareTaken: -net, payable: round4((betAmount * rtp) / 100 - credited) } },
+          { new: true }
+        ).lean();
+        if (rules && doc) await syncCycle(key, rules, doc);
+        if (finished && boost.keepAmount !== null) await rewardGetBack(boost.vendorId, boost.amount - boost.keepAmount);
+        return credited;
+      }
+      // another spin counted at the same moment: this one settles normally
+    }
+  }
 
   if (isReward) {
     // A Player Reward is paid from the vendor's HOUSE HOLD POOL, not its benchmark pool: counted as

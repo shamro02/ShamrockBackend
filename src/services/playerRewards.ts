@@ -31,14 +31,15 @@ const cents = (n: number) => Math.round(n * 100) / 100;
 /** The player's reward still to pay (oldest first) — an active one before a new pending one. */
 async function openReward(userId: string): Promise<IPlayerReward | null> {
   return (
-    (await PlayerReward.findOne({ userId, status: "active" }).sort({ createdAt: 1 })) ??
-    (await PlayerReward.findOne({ userId, status: "pending" }).sort({ createdAt: 1 }))
+    // only older rewards (a free-spins round); a boost reward is given by the spins themselves
+    (await PlayerReward.findOne({ userId, status: "active", boostRtp: null }).sort({ createdAt: 1 })) ??
+    (await PlayerReward.findOne({ userId, status: "pending", boostRtp: null }).sort({ createdAt: 1 }))
   );
 }
 
 /** Whether the player has a reward waiting (the game asks this now and then — no amount). */
 export async function hasOpenReward(userId: string): Promise<boolean> {
-  return Boolean(await PlayerReward.exists({ userId, status: { $in: ["pending", "active"] } }));
+  return Boolean(await PlayerReward.exists({ userId, status: { $in: ["pending", "active"] }, boostRtp: null }));
 }
 
 /**
