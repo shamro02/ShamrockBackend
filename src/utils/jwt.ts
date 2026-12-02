@@ -3,6 +3,8 @@ import { env } from "../config/env";
 
 export interface JwtPayload {
   userId: string;
+  /** Which login this token belongs to (User.sessionId) — older tokens have none. */
+  sid?: string;
 }
 
 export function signToken(payload: JwtPayload): string {
