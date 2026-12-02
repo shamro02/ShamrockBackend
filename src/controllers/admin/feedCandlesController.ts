@@ -4,7 +4,7 @@ import { SpinHistory } from "../../models/SpinHistory";
 import { FishSession } from "../../models/FishSession";
 import { JackpotHit } from "../../models/JackpotHit";
 import { User } from "../../models/User";
-import { playerScope, userIdScope } from "../../middleware/requireStaff";
+import { playerScope, userIdScope, vendorFilter, vendorFilterIds } from "../../middleware/requireStaff";
 
 /**
  * Live Feed → candlestick chart, seen from the PLAYERS' side (like a balance): a losing spin moves it
@@ -81,15 +81,22 @@ export async function getFeedCandles(req: Request, res: Response): Promise<void>
   start = floorTo(Math.max(start, end - MAX_CANDLES * size), size);
 
   const scope: Record<string, unknown> = { ...(await userIdScope(staff)) };
+  // Super Admin: one Vendor's players only (or those without a Vendor)
+  const byVendor = vendorFilter(staff, req.query.vendorId);
+  if (byVendor) scope.userId = { $in: await vendorFilterIds(byVendor) };
   let player: { _id: Types.ObjectId; username: string } | null = null;
   if (username) {
     const escaped = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const users = await User.find({ ...playerScope(staff), username: { $regex: escaped, $options: "i" } })
-      .select("_id username")
+    const users = await User.find({
+      ...playerScope(staff),
+      ...(byVendor ?? {}),
+      $or: [{ username: { $regex: escaped, $options: "i" } }, { fullName: { $regex: escaped, $options: "i" } }],
+    })
+      .select("_id username fullName")
       .lean();
     scope.userId = { $in: users.map((u) => u._id) };
     // Exactly one player (or an exact name among several): that player's own balance.
-    const exact = users.find((u) => u.username.toLowerCase() === username.toLowerCase());
+    const exact = users.find((u) => u.username.toLowerCase() === username.toLowerCase() || (u.fullName ?? "").toLowerCase() === username.toLowerCase());
     const one = users.length === 1 ? users[0] : exact ?? null;
     if (one) {
       player = { _id: one._id as Types.ObjectId, username: one.username };
@@ -345,14 +352,21 @@ export async function getFeedBalanceLine(req: Request, res: Response): Promise<v
   const start = dateParam(req.query.from)?.getTime() ?? end - 86_400_000;
 
   const scope: Record<string, unknown> = { ...(await userIdScope(staff)) };
+  // Super Admin: one Vendor's players only (or those without a Vendor)
+  const byVendor = vendorFilter(staff, req.query.vendorId);
+  if (byVendor) scope.userId = { $in: await vendorFilterIds(byVendor) };
   let player: { _id: Types.ObjectId; username: string } | null = null;
   if (username) {
     const escaped = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const users = await User.find({ ...playerScope(staff), username: { $regex: escaped, $options: "i" } })
-      .select("_id username")
+    const users = await User.find({
+      ...playerScope(staff),
+      ...(byVendor ?? {}),
+      $or: [{ username: { $regex: escaped, $options: "i" } }, { fullName: { $regex: escaped, $options: "i" } }],
+    })
+      .select("_id username fullName")
       .lean();
     scope.userId = { $in: users.map((u) => u._id) };
-    const exact = users.find((u) => u.username.toLowerCase() === username.toLowerCase());
+    const exact = users.find((u) => u.username.toLowerCase() === username.toLowerCase() || (u.fullName ?? "").toLowerCase() === username.toLowerCase());
     const one = users.length === 1 ? users[0] : exact ?? null;
     if (one) {
       player = { _id: one._id as Types.ObjectId, username: one.username };

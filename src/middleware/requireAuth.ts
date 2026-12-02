@@ -4,6 +4,9 @@ import { User } from "../models/User";
 import { markActive } from "../realtime/presence";
 import { IDLE_TIMEOUT_CODE, countsAsActivity, isIdleExpired, settlesPastPlay, touchActivity } from "../services/playerIdle";
 
+/** 401 code: this account logged in on another device / browser, which replaced this login. */
+export const SESSION_REPLACED_CODE = "SESSION_REPLACED";
+
 export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   const header = req.headers.authorization;
   if (!header?.startsWith("Bearer ")) {
@@ -13,18 +16,26 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
 
   const token = header.slice("Bearer ".length);
   let userId: string;
+  let sid: string | undefined;
   try {
     const payload = verifyToken(token);
     userId = payload.userId;
+    sid = payload.sid;
   } catch {
     res.status(401).json({ error: "Invalid or expired token" });
     return;
   }
 
   try {
-    const user = await User.findById(userId).select("disabled deletedAt role lastActiveAt").lean();
+    const user = await User.findById(userId).select("disabled deletedAt role lastActiveAt sessionId").lean();
     if (!user || user.disabled || user.deletedAt) {
       res.status(401).json({ error: "Account is no longer active" });
+      return;
+    }
+    // One login per account: a newer login (another device / browser) replaced this one. A report
+    // of play that already happened still goes through (see settlesPastPlay) so it isn't lost.
+    if (user.sessionId && sid !== user.sessionId && !settlesPastPlay(req)) {
+      res.status(401).json({ error: "Your account was logged in on another device", code: SESSION_REPLACED_CODE });
       return;
     }
     // Players: logged out after 5 minutes without activity (services/playerIdle.ts).

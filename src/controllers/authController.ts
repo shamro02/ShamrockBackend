@@ -1,3 +1,4 @@
+import { randomUUID } from "crypto";
 import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import { IUser, User, UserRole } from "../models/User";
@@ -82,7 +83,11 @@ export async function login(req: Request, res: Response): Promise<void> {
   // a fresh login starts a fresh 5-minute idle clock (services/playerIdle.ts)
   if (user.role === "user") await touchActivity(user._id, null, true);
 
-  const token = signToken({ userId: String(user._id) });
+  // One login per account: this login becomes the account's only valid one — any other device or
+  // browser still signed in is logged out on its next request (middleware/requireAuth.ts).
+  const sid = randomUUID();
+  await User.updateOne({ _id: user._id }, { $set: { sessionId: sid } });
+  const token = signToken({ userId: String(user._id), sid });
   res.json({ token, user: publicUser(user) });
 }
 

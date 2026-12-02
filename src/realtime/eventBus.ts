@@ -1,5 +1,6 @@
 import { EventEmitter } from "events";
 import { feedTier } from "../gameTiers";
+import { User } from "../models/User";
 
 export interface SpinEvent {
   userId: string;
@@ -22,6 +23,10 @@ export interface SpinEvent {
   shots?: number;
   /** Jackpot: the tier's name (e.g. "Mini"). */
   jackpotLabel?: string;
+  /** The player's full name and Vendor (filled in by emitSpinEvent) — the Live Feed searches by the
+   * name and filters by the Vendor. */
+  fullName?: string | null;
+  vendorId?: string | null;
 }
 
 export interface BalanceEvent {
@@ -42,10 +47,28 @@ export interface PresenceEvent {
 export const eventBus = new EventEmitter();
 eventBus.setMaxListeners(50);
 
+/** Players' full name and Vendor for the Live Feed, cached briefly so a spin doesn't cost a lookup
+ * each time (a renamed / moved player shows the change within PLAYER_INFO_TTL_MS). */
+const PLAYER_INFO_TTL_MS = 60_000;
+type PlayerInfo = { fullName: string | null; vendorId: string | null };
+const playerInfo = new Map<string, PlayerInfo & { at: number }>();
+
+async function playerInfoOf(userId: string): Promise<PlayerInfo> {
+  const hit = playerInfo.get(userId);
+  if (hit && Date.now() - hit.at < PLAYER_INFO_TTL_MS) return hit;
+  const user = await User.findById(userId).select("fullName vendorId").lean();
+  const info: PlayerInfo = { fullName: user?.fullName ?? null, vendorId: user?.vendorId ? String(user.vendorId) : null };
+  if (playerInfo.size > 5000) playerInfo.clear();
+  playerInfo.set(userId, { ...info, at: Date.now() });
+  return info;
+}
+
 export function emitSpinEvent(payload: SpinEvent): void {
   // The Live Feed's tier, worked out the same way for every game (gameTiers.ts).
   const tier = payload.kind && payload.kind !== "spin" ? payload.tier : feedTier(payload.bet, payload.winAmount, payload.tier);
-  eventBus.emit("spin", { kind: "spin", ...payload, tier });
+  const send = (info: Partial<PlayerInfo>) => eventBus.emit("spin", { kind: "spin", ...info, ...payload, tier });
+  // a failed lookup still sends the event, just without the name / Vendor
+  playerInfoOf(payload.userId).then(send, () => send({}));
 }
 
 export function emitBalanceEvent(payload: BalanceEvent): void {
