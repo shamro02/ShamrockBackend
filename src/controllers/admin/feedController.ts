@@ -7,7 +7,7 @@ import { User } from "../../models/User";
 import { mintSseTicket, consumeSseTicket } from "../../utils/sseTicket";
 import { eventBus } from "../../realtime/eventBus";
 import { registerSseClient } from "../../realtime/sse";
-import { playerScope, userIdScope } from "../../middleware/requireStaff";
+import { playerScope, userIdScope, vendorFilter, vendorFilterIds } from "../../middleware/requireStaff";
 
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 500;
@@ -17,7 +17,7 @@ const VENDOR_REFRESH_MS = 30_000;
 /** One Live Feed row: a spin, a Fish Game visit (its totals) or a jackpot payout. */
 interface FeedRow {
   _id: string;
-  userId: { _id: string; username: string } | string | null;
+  userId: { _id: string; username: string; fullName: string | null } | string | null;
   gameId: string;
   betAmount: number;
   winAmount: number;
@@ -40,14 +40,14 @@ const dateParam = (v: unknown): Date | null => {
 };
 
 const userRef = (u: unknown): FeedRow["userId"] => {
-  const user = u as { _id?: unknown; username?: string } | null;
-  return user && user._id ? { _id: String(user._id), username: user.username ?? "" } : null;
+  const user = u as { _id?: unknown; username?: string; fullName?: string | null } | null;
+  return user && user._id ? { _id: String(user._id), username: user.username ?? "", fullName: user.fullName ?? null } : null;
 };
 
 /**
  * Live Feed history — every player for the admin, a Vendor's own players for a Vendor. Newest first,
  * merged from three sources: spins (SpinHistory), Fish Game visits (one row per visit, its running
- * totals) and jackpot payouts. Filters: gameId, username, from / to (dates); `before` (the oldest
+ * totals) and jackpot payouts. Filters: gameId, username (matches the username or full name), from / to (dates); `before` (the oldest
  * row's time) loads the next older page ("Load more"). `hasMore` says whether older rows exist.
  */
 export async function getRecentSpins(req: Request, res: Response): Promise<void> {
@@ -60,10 +60,18 @@ export async function getRecentSpins(req: Request, res: Response): Promise<void>
   const to = dateParam(req.query.to);
 
   const scope: Record<string, unknown> = { ...(await userIdScope(staff)) };
+  // Super Admin: one Vendor's players only (or those without a Vendor)
+  const byVendor = vendorFilter(staff, req.query.vendorId);
+  if (byVendor) scope.userId = { $in: await vendorFilterIds(byVendor) };
   if (username) {
     // Escape regex metacharacters so a literal search string (e.g. containing "+") can't break the query.
     const escaped = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const matchingUsers = await User.find({ ...playerScope(staff), username: { $regex: escaped, $options: "i" } }).select("_id");
+    // username or full name
+    const matchingUsers = await User.find({
+      ...playerScope(staff),
+      ...(byVendor ?? {}),
+      $or: [{ username: { $regex: escaped, $options: "i" } }, { fullName: { $regex: escaped, $options: "i" } }],
+    }).select("_id");
     if (matchingUsers.length === 0) {
       res.json({ spins: [], hasMore: false });
       return;
@@ -88,7 +96,7 @@ export async function getRecentSpins(req: Request, res: Response): Promise<void>
       ? SpinHistory.find({ ...scope, ...(gameId ? { gameId } : {}), ...(t ? { createdAt: t } : {}) })
           .sort({ createdAt: -1 })
           .limit(limit + 1)
-          .populate("userId", "username")
+          .populate("userId", "username fullName")
           .lean()
       : [],
     wantFish
@@ -96,14 +104,14 @@ export async function getRecentSpins(req: Request, res: Response): Promise<void>
           .sort({ lastActivityAt: -1 })
           .limit(limit + 1)
           .select("-species")
-          .populate("userId", "username")
+          .populate("userId", "username fullName")
           .lean()
       : [],
     wantJackpots
       ? JackpotHit.find({ ...scope, status: "paid", ...(gameId ? { gameId } : {}), ...(t ? { paidAt: t } : {}) })
           .sort({ paidAt: -1 })
           .limit(limit + 1)
-          .populate("userId", "username")
+          .populate("userId", "username fullName")
           .lean()
       : [],
   ]);
@@ -162,6 +170,37 @@ export async function getRecentSpins(req: Request, res: Response): Promise<void>
   ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
   res.json({ spins: rows.slice(0, limit), hasMore: rows.length > limit });
+}
+
+/**
+ * Search suggestions for the Live Feed: up to SUGGEST_LIMIT players whose username or full name
+ * contains `q` — a Vendor's own players only; the Super Admin's `vendorId` filter applies too.
+ * Usernames that START with `q` come first.
+ */
+const SUGGEST_LIMIT = 8;
+export async function suggestFeedPlayers(req: Request, res: Response): Promise<void> {
+  const staff = req.staff!;
+  const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 50) : "";
+  if (!q) {
+    res.json({ players: [] });
+    return;
+  }
+  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const players = await User.find({
+    ...playerScope(staff),
+    ...(vendorFilter(staff, req.query.vendorId) ?? {}),
+    deletedAt: null,
+    $or: [{ username: { $regex: escaped, $options: "i" } }, { fullName: { $regex: escaped, $options: "i" } }],
+  })
+    .select("_id username fullName")
+    .limit(50)
+    .lean();
+  const lower = q.toLowerCase();
+  const rank = (u: { username: string }) => (u.username.toLowerCase().startsWith(lower) ? 0 : 1);
+  players.sort((a, b) => rank(a) - rank(b) || a.username.localeCompare(b.username));
+  res.json({
+    players: players.slice(0, SUGGEST_LIMIT).map((u) => ({ id: String(u._id), username: u.username, fullName: u.fullName ?? null })),
+  });
 }
 
 /** Only reached behind live_feed.view (routes/adminRoutes.ts). */

@@ -58,7 +58,7 @@ export async function cancelForcedOutcome(req: Request, res: Response): Promise<
   );
 
   if (!outcome) {
-    res.status(404).json({ error: "No pending forced outcome with that id" });
+    res.status(404).json({ error: "No pending reward with that id" });
     return;
   }
   res.json({ forcedOutcome: outcome });

@@ -96,6 +96,24 @@ export async function userIdScope(staff: Staff): Promise<Record<string, unknown>
   return ids === null ? {} : { userId: { $in: ids } };
 }
 
+/**
+ * The Super Admin's "Vendor" filter (Live Feed): a condition on players — a Vendor's id → that
+ * Vendor's players, "none" → players without a Vendor. Null = no filter; always null for a Vendor
+ * (it only ever sees its own players anyway).
+ */
+export function vendorFilter(staff: Staff, raw: unknown): Record<string, unknown> | null {
+  if (staff.role !== "admin" || typeof raw !== "string" || !raw) return null;
+  if (raw === "none") return { vendorId: null };
+  if (!Types.ObjectId.isValid(raw)) return { _id: null }; // an unknown id matches nobody
+  return { vendorId: new Types.ObjectId(raw) };
+}
+
+/** Ids of the players matching vendorFilter's condition (deleted ones too, so history still counts). */
+export async function vendorFilterIds(condition: Record<string, unknown>): Promise<Types.ObjectId[]> {
+  const players = await User.find({ role: "user", ...condition }).select("_id").lean();
+  return players.map((p) => p._id);
+}
+
 /** True when this player id is within the staff member's scope. */
 export async function playerInScope(staff: Staff, id: unknown): Promise<boolean> {
   if (typeof id !== "string" || !Types.ObjectId.isValid(id)) return false;
