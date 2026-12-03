@@ -11,6 +11,10 @@ import { Schema, model, Document } from "mongoose";
 export interface ISiteProtection extends Document {
   key: string;
   inspectLock: boolean;
+  /** Maintenance mode: players see a "we'll be back soon" page and can't play or log in. */
+  maintenance: boolean;
+  /** Optional text shown on the maintenance page (empty = the default text). */
+  maintenanceMessage: string;
   updatedBy: string | null;
   createdAt: Date;
   updatedAt: Date;
@@ -21,6 +25,8 @@ const siteProtectionSchema = new Schema<ISiteProtection>(
     key: { type: String, required: true, unique: true, default: "site" },
     // off until the Super Admin switches it on
     inspectLock: { type: Boolean, default: false },
+    maintenance: { type: Boolean, default: false },
+    maintenanceMessage: { type: String, default: "", maxlength: 300 },
     updatedBy: { type: String, default: null },
   },
   { timestamps: true }

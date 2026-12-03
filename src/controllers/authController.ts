@@ -1,3 +1,4 @@
+import { MAINTENANCE_CODE, isMaintenanceOn } from "./siteProtectionController";
 import { randomUUID } from "crypto";
 import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
@@ -80,6 +81,11 @@ export async function login(req: Request, res: Response): Promise<void> {
   }
 
   await syncAdminRole(user);
+  // Maintenance mode: only the Super Admin and Vendors can log in.
+  if (user.role === "user" && (await isMaintenanceOn())) {
+    res.status(503).json({ error: "We're doing some maintenance. Please come back soon.", code: MAINTENANCE_CODE });
+    return;
+  }
   // a fresh login starts a fresh 5-minute idle clock (services/playerIdle.ts)
   if (user.role === "user") await touchActivity(user._id, null, true);
 
