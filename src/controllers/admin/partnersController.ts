@@ -87,10 +87,14 @@ function scopeOf(staff: Staff, role: PartnerRole): Record<string, unknown> | nul
   return null;
 }
 
-/** May this staff member manage (edit, reset password, delete…) this account? The Super Admin, or
- * the account's own parent. */
-const canManage = (staff: Staff, account: { parentId?: Types.ObjectId | null }) =>
-  staff.role === "admin" || (account.parentId != null && String(account.parentId) === staff.userId);
+/**
+ * May this staff member do `action` to this account? The Super Admin always; otherwise only the
+ * account's own parent, and only when it was given that permission (accounts.* —
+ * config/vendorPermissions.ts), the same way a vendor's player actions are.
+ */
+export const canManage = (staff: Staff, account: { parentId?: Types.ObjectId | null }, permission: string) =>
+  staff.role === "admin" ||
+  (account.parentId != null && String(account.parentId) === staff.userId && staff.permissions.includes(permission));
 
 async function findPartner(staff: Staff, role: PartnerRole, id: unknown) {
   if (typeof id !== "string" || !Types.ObjectId.isValid(id)) return null;
@@ -141,7 +145,7 @@ export async function listPartners(req: Request, res: Response): Promise<void> {
       const id = String(a._id);
       const myVendors = vendors.filter((v) => v.ancestors.some((x) => String(x) === id));
       return {
-        ...publicPartner(a, canManage(staff, a), a.parentId ? parentName.get(String(a.parentId)) ?? null : null),
+        ...publicPartner(a, canManage(staff, a, "accounts.view_password"), a.parentId ? parentName.get(String(a.parentId)) ?? null : null),
         subDistributorCount: role === "distributor" ? subs.filter((s) => String(s.parentId) === id).length : undefined,
         vendorCount: myVendors.length,
         playerCount: myVendors.reduce((n, v) => n + (playersByVendor.get(String(v._id)) ?? 0), 0),
@@ -167,6 +171,7 @@ export async function createPartner(req: Request, res: Response): Promise<void> 
   if (role === "distributor") {
     if (staff.role !== "admin") return void noAccess(res);
   } else if (staff.role === "distributor") {
+    if (!staff.permissions.includes("accounts.create")) return void noAccess(res);
     const me = await User.findById(staff.userId).select("ancestors permissions").lean();
     if (!me) return void noAccess(res);
     parent = { _id: me._id, ancestors: me.ancestors ?? [], permissions: me.permissions ?? [] };
@@ -225,7 +230,7 @@ export async function createPartner(req: Request, res: Response): Promise<void> 
     ancestors: parent ? [...parent.ancestors, parent._id] : [],
     balance: 0,
   });
-  res.status(201).json({ account: publicPartner(account.toObject() as PartnerDoc, true) });
+  res.status(201).json({ account: publicPartner(account.toObject() as PartnerDoc, canManage(staff, account, "accounts.view_password")) });
 }
 
 /** PATCH /api/admin/:kind/:id { fullName, email?, phone? } — the Super Admin or the account's parent. */
@@ -234,7 +239,7 @@ export async function updatePartner(req: Request, res: Response): Promise<void> 
   const role = roleParam(req);
   const account = await findPartner(staff, role, req.params.id);
   if (!account || account.deletedAt) return void notFound(res, role);
-  if (!canManage(staff, account)) return void noAccess(res);
+  if (!canManage(staff, account, "accounts.edit")) return void noAccess(res);
   const { fullName, email, phone } = req.body ?? {};
   const name = checkFullName(fullName);
   if (!name.ok) return void res.status(400).json({ error: name.error });
@@ -252,7 +257,7 @@ export async function updatePartner(req: Request, res: Response): Promise<void> 
   account.email = mail.value;
   account.phone = tel.value;
   await account.save();
-  res.json({ account: publicPartner(account.toObject() as PartnerDoc, true) });
+  res.json({ account: publicPartner(account.toObject() as PartnerDoc, canManage(staff, account, "accounts.view_password")) });
 }
 
 /** PATCH /api/admin/:kind/:id/permissions { permissions[] } — the Super Admin or the account's
@@ -262,13 +267,13 @@ export async function updatePartnerPermissions(req: Request, res: Response): Pro
   const role = roleParam(req);
   const account = await findPartner(staff, role, req.params.id);
   if (!account || account.deletedAt) return void notFound(res, role);
-  if (!canManage(staff, account)) return void noAccess(res);
+  if (!canManage(staff, account, "accounts.edit")) return void noAccess(res);
   if (!Array.isArray(req.body?.permissions)) return void res.status(400).json({ error: "permissions must be a list" });
   const perms = permissionsFor(req.body.permissions, role, staff.role === "admin" ? null : staff.permissions);
   if (!perms) return void res.status(400).json({ error: "Unknown permission" });
   account.permissions = perms;
   await account.save();
-  res.json({ account: publicPartner(account.toObject() as PartnerDoc, true) });
+  res.json({ account: publicPartner(account.toObject() as PartnerDoc, canManage(staff, account, "accounts.view_password")) });
 }
 
 /** POST /api/admin/:kind/:id/reset-password — a new random password, returned once. */
@@ -277,12 +282,12 @@ export async function resetPartnerPassword(req: Request, res: Response): Promise
   const role = roleParam(req);
   const account = await findPartner(staff, role, req.params.id);
   if (!account || account.deletedAt) return void notFound(res, role);
-  if (!canManage(staff, account)) return void noAccess(res);
+  if (!canManage(staff, account, "accounts.reset_password")) return void noAccess(res);
   const password = generatePassword();
   account.passwordHash = await bcrypt.hash(password, 10);
   account.passwordEncrypted = encryptPassword(password);
   await account.save();
-  res.json({ credentials: { username: account.username, password }, account: publicPartner(account.toObject() as PartnerDoc, true) });
+  res.json({ credentials: { username: account.username, password }, account: publicPartner(account.toObject() as PartnerDoc, canManage(staff, account, "accounts.view_password")) });
 }
 
 /** PATCH /api/admin/:kind/:id/disable { disabled: boolean } — switches the account (and so its
@@ -293,10 +298,10 @@ export async function setPartnerDisabled(req: Request, res: Response): Promise<v
   if (typeof req.body?.disabled !== "boolean") return void res.status(400).json({ error: "disabled must be true or false" });
   const account = await findPartner(staff, role, req.params.id);
   if (!account || account.deletedAt) return void notFound(res, role);
-  if (!canManage(staff, account)) return void noAccess(res);
+  if (!canManage(staff, account, "accounts.disable")) return void noAccess(res);
   account.disabled = req.body.disabled;
   await account.save();
-  res.json({ account: publicPartner(account.toObject() as PartnerDoc, true) });
+  res.json({ account: publicPartner(account.toObject() as PartnerDoc, canManage(staff, account, "accounts.view_password")) });
 }
 
 const hasChildrenError = (res: Response, role: PartnerRole, n: number) =>
@@ -311,14 +316,14 @@ export async function deletePartner(req: Request, res: Response): Promise<void> 
   const role = roleParam(req);
   const account = await findPartner(staff, role, req.params.id);
   if (!account) return void notFound(res, role);
-  if (!canManage(staff, account)) return void noAccess(res);
+  if (!canManage(staff, account, "accounts.delete")) return void noAccess(res);
   const n = await childrenOf(account._id);
   if (n > 0) return void hasChildrenError(res, role, n);
   if (!account.deletedAt) {
     account.deletedAt = new Date();
     await account.save();
   }
-  res.json({ account: publicPartner(account.toObject() as PartnerDoc, true) });
+  res.json({ account: publicPartner(account.toObject() as PartnerDoc, canManage(staff, account, "accounts.view_password")) });
 }
 
 /** DELETE /api/admin/:kind/:id/purge — removes an already-deleted account for good (Super Admin). */

@@ -3,7 +3,8 @@ import { Types } from "mongoose";
 import { randomInt } from "crypto";
 import bcrypt from "bcryptjs";
 import { User } from "../../models/User";
-import { cleanVendorPermissions, permissionsFor } from "../../config/vendorPermissions";
+import { permissionsFor } from "../../config/vendorPermissions";
+import type { Staff } from "../../middleware/requireStaff";
 import { encryptPassword, decryptPassword } from "../../utils/passwordVault";
 import { VendorBalanceEntry } from "../../models/VendorBalanceEntry";
 import { moveVendorBalance, recordVendorBalance } from "../../services/vendorBalance";
@@ -105,11 +106,18 @@ function publicVendor(v: {
   };
 }
 
-/** The Vendor with this id (any status), or null — a bad id is just "not found". */
-async function findVendor(id: unknown) {
+/** The Vendor with this id (any status), or null — a bad id is just "not found". With `staff`: a
+ * sub-distributor only finds its own vendors (the Super Admin any). */
+async function findVendor(id: unknown, staff?: Staff) {
   if (typeof id !== "string" || !Types.ObjectId.isValid(id)) return null;
-  return User.findOne({ _id: id, role: "vendor" }).select(VENDOR_FIELDS);
+  const own = staff && staff.role !== "admin" ? { parentId: new Types.ObjectId(staff.userId) } : {};
+  return User.findOne({ _id: id, role: "vendor", ...own }).select(VENDOR_FIELDS);
 }
+
+/** Whether this staff member may see this vendor's password: the Super Admin, or the vendor's own
+ * sub-distributor given accounts.view_password. */
+const seesVendorPassword = (staff: Staff, v: { parentId?: Types.ObjectId | null }) =>
+  staff.role === "admin" || (String(v.parentId) === staff.userId && staff.permissions.includes("accounts.view_password"));
 
 const notFound = (res: Response) => res.status(404).json({ error: "Vendor not found" });
 
@@ -145,7 +153,7 @@ export async function listVendors(req: Request, res: Response): Promise<void> {
   res.json({
     vendors: vendors.map((v) => ({
       // a vendor's password: the Super Admin, or the sub-distributor it belongs to
-      ...publicVendor(v, staff.role === "admin" || String(v.parentId) === staff.userId),
+      ...publicVendor(v, seesVendorPassword(staff, v)),
       subDistributorUsername: v.parentId ? nameOf.get(String(v.parentId)) ?? null : null,
       distributorUsername: v.ancestors?.length ? nameOf.get(String(v.ancestors[0])) ?? null : null,
       playerCount: byVendor.get(String(v._id)) ?? 0,
@@ -236,7 +244,7 @@ export async function createVendor(req: Request, res: Response): Promise<void> {
 
 /** PATCH /api/admin/vendors/:id { fullName, email?, phone? } — Edit profile. */
 export async function updateVendor(req: Request, res: Response): Promise<void> {
-  const vendor = await findVendor(req.params.id);
+  const vendor = await findVendor(req.params.id, req.staff);
   if (!vendor || vendor.deletedAt) return void notFound(res);
   const { fullName, email, phone } = req.body ?? {};
 
@@ -258,35 +266,47 @@ export async function updateVendor(req: Request, res: Response): Promise<void> {
   vendor.email = mail.value;
   vendor.phone = tel.value;
   await vendor.save();
-  res.json({ vendor: publicVendor(vendor.toObject()) });
+  res.json({ vendor: publicVendor(vendor.toObject(), seesVendorPassword(req.staff!, vendor)) });
 }
 
 /** PATCH /api/admin/vendors/:id/permissions { permissions[] } — Edit access. */
 export async function updateVendorPermissions(req: Request, res: Response): Promise<void> {
-  const vendor = await findVendor(req.params.id);
+  const vendor = await findVendor(req.params.id, req.staff);
   if (!vendor || vendor.deletedAt) return void notFound(res);
   if (!Array.isArray(req.body?.permissions)) return void res.status(400).json({ error: "permissions must be a list" });
-  const perms = cleanVendorPermissions(req.body.permissions);
+  // a sub-distributor can only give what it has itself
+  const perms = permissionsFor(req.body.permissions, "vendor", req.staff!.role === "admin" ? null : req.staff!.permissions);
   if (!perms) return void res.status(400).json({ error: "Unknown permission" });
   vendor.permissions = perms;
   await vendor.save();
-  res.json({ vendor: publicVendor(vendor.toObject()) });
+  res.json({ vendor: publicVendor(vendor.toObject(), seesVendorPassword(req.staff!, vendor)) });
 }
 
 /** POST /api/admin/vendors/:id/reset-password — a new random password, returned once. */
 export async function resetVendorPassword(req: Request, res: Response): Promise<void> {
-  const vendor = await findVendor(req.params.id);
+  const vendor = await findVendor(req.params.id, req.staff);
   if (!vendor || vendor.deletedAt) return void notFound(res);
   const password = generatePassword();
   vendor.passwordHash = await bcrypt.hash(password, 10);
   vendor.passwordEncrypted = encryptPassword(password);
   await vendor.save();
-  res.json({ credentials: { username: vendor.username, password }, vendor: publicVendor(vendor.toObject()) });
+  res.json({ credentials: { username: vendor.username, password }, vendor: publicVendor(vendor.toObject(), seesVendorPassword(req.staff!, vendor)) });
+}
+
+/** PATCH /api/admin/vendors/:id/disable { disabled: boolean } — switches the vendor's dashboard login
+ * off / on (the Super Admin, or its sub-distributor with accounts.disable). */
+export async function setVendorDisabled(req: Request, res: Response): Promise<void> {
+  if (typeof req.body?.disabled !== "boolean") return void res.status(400).json({ error: "disabled must be true or false" });
+  const vendor = await findVendor(req.params.id, req.staff);
+  if (!vendor || vendor.deletedAt) return void notFound(res);
+  vendor.disabled = req.body.disabled;
+  await vendor.save();
+  res.json({ vendor: publicVendor(vendor.toObject(), seesVendorPassword(req.staff!, vendor)) });
 }
 
 /** PATCH /api/admin/vendors/:id/delete — soft delete: can't log in, moves to the "Deleted" tab. */
 export async function deleteVendor(req: Request, res: Response): Promise<void> {
-  const vendor = await findVendor(req.params.id);
+  const vendor = await findVendor(req.params.id, req.staff);
   if (!vendor) return void notFound(res);
   const players = await playersOf(vendor._id);
   if (players > 0) return void hasPlayersError(res, players);
@@ -294,7 +314,7 @@ export async function deleteVendor(req: Request, res: Response): Promise<void> {
     vendor.deletedAt = new Date();
     await vendor.save();
   }
-  res.json({ vendor: publicVendor(vendor.toObject()) });
+  res.json({ vendor: publicVendor(vendor.toObject(), seesVendorPassword(req.staff!, vendor)) });
 }
 
 /** DELETE /api/admin/vendors/:id/purge — removes an already-deleted Vendor from the database for good. */

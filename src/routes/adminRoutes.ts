@@ -79,7 +79,8 @@ router.delete("/announcements/:id", requireVendorAccess("announcements.manage"),
 router.use("/stats", requireAccess("overview.view"), statsRoutes);
 router.use("/earnings", requireAccess("earnings.view"), earningsRoutes);
 router.use("/balance-report", requireAccess("balance_report.view"), balanceReportRoutes);
-router.use("/forced-outcomes", requireAccess("force_outcome.manage"), forcedOutcomesRoutes);
+// Reward (forced outcomes) — Super Admin only
+router.use("/forced-outcomes", requireAdminStaff, forcedOutcomesRoutes);
 // site-wide settings (they change the game for every player)
 router.use("/game-settings", requireAccess("rtp_control.manage", "game_rtp.manage"), gameSettingsRoutes);
 router.use("/paytable", requireAccess("rtp_control.manage", "game_rtp.manage"), paytableRoutes);

@@ -61,7 +61,7 @@ export async function getRecentSpins(req: Request, res: Response): Promise<void>
 
   const scope: Record<string, unknown> = { ...(await userIdScope(staff)) };
   // Super Admin: one Vendor's players only (or those without a Vendor)
-  const byVendor = vendorFilter(staff, req.query.vendorId);
+  const byVendor = await vendorFilter(staff, req.query.vendorId);
   if (byVendor) scope.userId = { $in: await vendorFilterIds(byVendor) };
   if (username) {
     // Escape regex metacharacters so a literal search string (e.g. containing "+") can't break the query.
@@ -188,7 +188,7 @@ export async function suggestFeedPlayers(req: Request, res: Response): Promise<v
   const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const players = await User.find({
     ...playerScope(staff),
-    ...(vendorFilter(staff, req.query.vendorId) ?? {}),
+    ...((await vendorFilter(staff, req.query.vendorId)) ?? {}),
     deletedAt: null,
     $or: [{ username: { $regex: escaped, $options: "i" } }, { fullName: { $regex: escaped, $options: "i" } }],
   })

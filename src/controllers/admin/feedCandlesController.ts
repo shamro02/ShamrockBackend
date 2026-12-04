@@ -82,7 +82,7 @@ export async function getFeedCandles(req: Request, res: Response): Promise<void>
 
   const scope: Record<string, unknown> = { ...(await userIdScope(staff)) };
   // Super Admin: one Vendor's players only (or those without a Vendor)
-  const byVendor = vendorFilter(staff, req.query.vendorId);
+  const byVendor = await vendorFilter(staff, req.query.vendorId);
   if (byVendor) scope.userId = { $in: await vendorFilterIds(byVendor) };
   let player: { _id: Types.ObjectId; username: string } | null = null;
   if (username) {
@@ -353,7 +353,7 @@ export async function getFeedBalanceLine(req: Request, res: Response): Promise<v
 
   const scope: Record<string, unknown> = { ...(await userIdScope(staff)) };
   // Super Admin: one Vendor's players only (or those without a Vendor)
-  const byVendor = vendorFilter(staff, req.query.vendorId);
+  const byVendor = await vendorFilter(staff, req.query.vendorId);
   if (byVendor) scope.userId = { $in: await vendorFilterIds(byVendor) };
   let player: { _id: Types.ObjectId; username: string } | null = null;
   if (username) {

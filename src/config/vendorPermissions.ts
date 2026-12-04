@@ -23,8 +23,17 @@ export const VENDOR_PERMISSION_KEYS = [
   "earnings.view",
   "balance_report.view",
   "live_feed.view",
-  // Game control (the Vendor's own players)
+  // Game control — Reward is Super Admin only now: never given to anyone (kept as a key so accounts
+  // that still have it stored load without errors)
   "force_outcome.manage",
+  // Distributors / sub-distributors: managing the accounts directly under them (a distributor its
+  // sub-distributors, a sub-distributor its vendors)
+  "accounts.create",
+  "accounts.edit",
+  "accounts.reset_password",
+  "accounts.view_password",
+  "accounts.disable",
+  "accounts.delete",
   // Messages to the Vendor's own players (home page megaphone)
   "announcements.manage",
   // Site-wide game & site settings (every player)
@@ -87,8 +96,17 @@ export const SITE_PERMISSION_KEYS: VendorPermission[] = [
  */
 export const DEFAULT_PARTNER_PERMISSIONS: VendorPermission[] = VENDOR_PERMISSION_KEYS.filter(
   (k) =>
-    DEFAULT_VENDOR_PERMISSIONS.includes(k) || k === "earnings.view" || k === "balance_report.view" || k === "live_feed.view"
+    DEFAULT_VENDOR_PERMISSIONS.includes(k) ||
+    k === "earnings.view" ||
+    k === "balance_report.view" ||
+    k === "live_feed.view" ||
+    k.startsWith("accounts.")
 );
+
+/** Managing the accounts below: only distributors / sub-distributors (a vendor has none). */
+export const ACCOUNT_PERMISSION_KEYS: VendorPermission[] = VENDOR_PERMISSION_KEYS.filter((k) => k.startsWith("accounts."));
+/** Never given to anyone — Super Admin only. */
+export const ADMIN_ONLY_PERMISSION_KEYS: VendorPermission[] = ["force_outcome.manage"];
 
 /**
  * The permissions an account gets, from what was sent:
@@ -106,5 +124,11 @@ export function permissionsFor(
   const partner = role !== "vendor";
   const cleaned = value === undefined || value === null ? [...(partner ? DEFAULT_PARTNER_PERMISSIONS : DEFAULT_VENDOR_PERMISSIONS)] : cleanVendorPermissions(value);
   if (!cleaned) return null;
-  return cleaned.filter((k) => !(partner && SITE_PERMISSION_KEYS.includes(k)) && (giverPermissions === null || giverPermissions.includes(k)));
+  return cleaned.filter(
+    (k) =>
+      !ADMIN_ONLY_PERMISSION_KEYS.includes(k) &&
+      !(partner && SITE_PERMISSION_KEYS.includes(k)) &&
+      !(!partner && ACCOUNT_PERMISSION_KEYS.includes(k)) &&
+      (giverPermissions === null || giverPermissions.includes(k))
+  );
 }

@@ -8,8 +8,14 @@ function requireVendorListAccess(req: Request, res: Response, next: NextFunction
   res.status(403).json({ error: "You don't have access to this" });
 }
 function requireVendorCreateAccess(req: Request, res: Response, next: NextFunction): void {
-  if (req.staff?.role === "admin" || req.staff?.role === "sub_distributor") return next();
+  if (req.staff?.role === "admin" || (req.staff?.role === "sub_distributor" && req.staff.permissions.includes("accounts.create"))) return next();
   res.status(403).json({ error: "You don't have access to this" });
+}
+function requireVendorManager(permission: string) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (req.staff?.role === "admin" || (req.staff?.role === "sub_distributor" && req.staff.permissions.includes(permission))) return next();
+    res.status(403).json({ error: "You don't have access to this" });
+  };
 }
 import {
   listVendors,
@@ -18,6 +24,7 @@ import {
   updateVendorPermissions,
   resetVendorPassword,
   deleteVendor,
+  setVendorDisabled,
   purgeVendor,
   adjustVendorBalance,
   getVendorBalance,
@@ -35,6 +42,13 @@ const router = Router();
 
 router.get("/", requireVendorListAccess, asyncHandler(listVendors));
 router.post("/", requireVendorCreateAccess, asyncHandler(createVendor));
+// the Super Admin, or the vendor's own sub-distributor with that permission (the controller checks
+// the vendor is really its own)
+router.patch("/:id", requireVendorManager("accounts.edit"), asyncHandler(updateVendor));
+router.patch("/:id/permissions", requireVendorManager("accounts.edit"), asyncHandler(updateVendorPermissions));
+router.post("/:id/reset-password", requireVendorManager("accounts.reset_password"), asyncHandler(resetVendorPassword));
+router.patch("/:id/disable", requireVendorManager("accounts.disable"), asyncHandler(setVendorDisabled));
+router.patch("/:id/delete", requireVendorManager("accounts.delete"), asyncHandler(deleteVendor));
 
 router.use(requireAdminStaff);
 router.get("/report", asyncHandler(getVendorReport));
@@ -44,10 +58,6 @@ router.get("/:id/games", asyncHandler(getVendorGames));
 router.get("/:id/balance", asyncHandler(getVendorBalance));
 router.post("/:id/balance", asyncHandler(adjustVendorBalance));
 router.put("/:id/games", asyncHandler(updateVendorGames));
-router.patch("/:id", asyncHandler(updateVendor));
-router.patch("/:id/permissions", asyncHandler(updateVendorPermissions));
-router.post("/:id/reset-password", asyncHandler(resetVendorPassword));
-router.patch("/:id/delete", asyncHandler(deleteVendor));
 router.delete("/:id/purge", asyncHandler(purgeVendor));
 
 export default router;

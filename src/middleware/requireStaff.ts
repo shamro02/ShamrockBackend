@@ -135,15 +135,28 @@ export async function userIdScope(staff: Staff): Promise<Record<string, unknown>
 }
 
 /**
- * The "Vendor" filter (Live Feed, Players): a condition on players — a vendor's id → that vendor's
- * players, "none" → players without a vendor (Super Admin only). Null = no filter; always null for
- * a vendor (it only ever sees its own players anyway). A distributor / sub-distributor can only pick
- * a vendor under it — any other id matches nobody.
+ * The "Vendor" filter (Live Feed, Players): a condition on players.
+ *  - a vendor's id → that vendor's players;
+ *  - "dist:<id>" / "sub:<id>" → the players of every vendor under that distributor / sub-distributor;
+ *  - "none" → players without a vendor (Super Admin only).
+ * Null = no filter; always null for a vendor (it only ever sees its own players anyway). Anything
+ * outside the caller's view matches nobody.
  */
-export function vendorFilter(staff: Staff, raw: unknown): Record<string, unknown> | null {
+export async function vendorFilter(staff: Staff, raw: unknown): Promise<Record<string, unknown> | null> {
   if (staff.role === "vendor" || typeof raw !== "string" || !raw) return null;
-  if (raw === "none") return staff.role === "admin" ? { vendorId: null } : { _id: null };
-  if (!Types.ObjectId.isValid(raw) || !vendorInScope(staff, raw)) return { _id: null }; // matches nobody
+  const nobody = { _id: null };
+  if (raw === "none") return staff.role === "admin" ? { vendorId: null } : nobody;
+  const branch = /^(dist|sub):([0-9a-f]{24})$/i.exec(raw);
+  if (branch) {
+    const id = new Types.ObjectId(branch[2]);
+    const role = branch[1] === "dist" ? "distributor" : "sub_distributor";
+    // the branch must be the caller's own, or under it
+    const inView =
+      staff.role === "admin" || String(id) === staff.userId || (await User.exists({ _id: id, role, ancestors: new Types.ObjectId(staff.userId) }));
+    if (!inView || !(await User.exists({ _id: id, role }))) return nobody;
+    return { vendorId: { $in: await vendorIdsUnder(id) } };
+  }
+  if (!Types.ObjectId.isValid(raw) || !vendorInScope(staff, raw)) return nobody;
   return { vendorId: new Types.ObjectId(raw) };
 }
 

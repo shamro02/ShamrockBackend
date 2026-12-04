@@ -53,7 +53,7 @@ export async function listUsers(req: Request, res: Response): Promise<void> {
 
   // Admin: every player · distributor / sub-distributor: the players under it · a vendor: its own.
   // Optionally one vendor's (?vendorId=) — only a vendor within the caller's view.
-  const vendorFilter = byVendorFilter(req.staff!, req.query.vendorId) ?? {};
+  const vendorFilter = (await byVendorFilter(req.staff!, req.query.vendorId)) ?? {};
   const users = await User.find({ ...filter, ...playerScope(req.staff!), ...vendorFilter })
     .sort({ createdAt: -1 })
     .select("-passwordHash +passwordEncrypted");
@@ -193,7 +193,8 @@ export async function getUser(req: Request, res: Response): Promise<void> {
   const [balanceHistory, spins, pendingForcedOutcomes] = await Promise.all([
     BalanceAdjustment.find({ userId: id }).sort({ createdAt: -1 }).limit(50),
     SpinHistory.find({ userId: id }).sort({ createdAt: -1 }).limit(50),
-    canAccess(req.staff, "force_outcome.manage")
+    // pending Rewards — Super Admin only
+    req.staff?.role === "admin"
       ? ForcedOutcome.find({ userId: id, status: "pending" }).sort({ createdAt: -1 })
       : Promise.resolve([]),
   ]);
