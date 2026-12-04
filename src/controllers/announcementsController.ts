@@ -44,10 +44,16 @@ const publicItem = (a: Doc) => ({
 /** GET /api/admin/announcements — a Vendor: its own; the Super Admin: everyone's (with the Vendor). */
 export async function listAnnouncements(req: Request, res: Response): Promise<void> {
   const staff = req.staff!;
-  const filter = staff.role === "vendor" ? { vendorId: new Types.ObjectId(staff.userId) } : {};
+  // a vendor: its own · a distributor / sub-distributor: those of the vendors under it · admin: all
+  const filter =
+    staff.role === "vendor"
+      ? { vendorId: new Types.ObjectId(staff.userId) }
+      : staff.role === "admin"
+        ? {}
+        : { vendorId: { $in: staff.vendorIds ?? [] } };
   const docs = await Announcement.find(filter).sort({ createdAt: -1 }).limit(500).lean();
   let vendorNames = new Map<string, string>();
-  if (staff.role === "admin" && docs.length) {
+  if (staff.role !== "vendor" && docs.length) {
     const vendors = await User.find({ _id: { $in: [...new Set(docs.map((d) => String(d.vendorId)))] } }).select("username").lean();
     vendorNames = new Map(vendors.map((v) => [String(v._id), v.username]));
   }
@@ -64,7 +70,7 @@ export async function listAnnouncements(req: Request, res: Response): Promise<vo
     readOnly: staff.role !== "vendor",
     announcements: docs.map((d) => ({
       ...publicItem(d),
-      vendorUsername: staff.role === "admin" ? vendorNames.get(String(d.vendorId)) ?? "(deleted vendor)" : undefined,
+      vendorUsername: staff.role !== "vendor" ? vendorNames.get(String(d.vendorId)) ?? "(deleted vendor)" : undefined,
       readCount: (readMap.get(String(d._id)) ?? []).filter((t) => t >= d.contentAt).length,
     })),
   });

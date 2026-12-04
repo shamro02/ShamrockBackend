@@ -11,7 +11,7 @@ import { inGameOf, PLAYER_IN_GAME_ERROR } from "../../realtime/inGame";
 import { emitBalanceEvent } from "../../realtime/eventBus";
 import { env } from "../../config/env";
 import { encryptPassword, decryptPassword } from "../../utils/passwordVault";
-import { canAccess, playerInScope, playerScope, Staff } from "../../middleware/requireStaff";
+import { canAccess, playerInScope, playerScope, Staff, vendorFilter as byVendorFilter, isPartnerRole } from "../../middleware/requireStaff";
 import { moveVendorBalance, notEnoughVendorBalance, recordVendorBalance, vendorBalanceOf } from "../../services/vendorBalance";
 
 /**
@@ -51,11 +51,9 @@ export async function listUsers(req: Request, res: Response): Promise<void> {
   const filter =
     status === "deleted" ? { deletedAt: { $ne: null } } : status === "all" ? {} : { deletedAt: null };
 
-  // Admin: every player (optionally one Vendor's: ?vendorId=); a Vendor: its own players.
-  const vendorFilter =
-    req.staff!.role === "admin" && typeof req.query.vendorId === "string" && Types.ObjectId.isValid(req.query.vendorId)
-      ? { vendorId: new Types.ObjectId(req.query.vendorId) }
-      : {};
+  // Admin: every player · distributor / sub-distributor: the players under it · a vendor: its own.
+  // Optionally one vendor's (?vendorId=) — only a vendor within the caller's view.
+  const vendorFilter = (await byVendorFilter(req.staff!, req.query.vendorId)) ?? {};
   const users = await User.find({ ...filter, ...playerScope(req.staff!), ...vendorFilter })
     .sort({ createdAt: -1 })
     .select("-passwordHash +passwordEncrypted");
@@ -82,6 +80,12 @@ export async function onlineNow(req: Request, res: Response): Promise<void> {
 }
 
 export async function createUser(req: Request, res: Response): Promise<void> {
+  // Players are created by their vendor (or the Super Admin) — never by a distributor /
+  // sub-distributor, which only watches the players under it.
+  if (isPartnerRole(req.staff?.role)) {
+    res.status(403).json({ error: "Players are created by their vendor" });
+    return;
+  }
   const { fullName, phone, email, startingBalance } = req.body ?? {};
   const balance = Number.isFinite(Number(startingBalance)) ? Number(startingBalance) : env.startingBalance;
 
@@ -189,7 +193,8 @@ export async function getUser(req: Request, res: Response): Promise<void> {
   const [balanceHistory, spins, pendingForcedOutcomes] = await Promise.all([
     BalanceAdjustment.find({ userId: id }).sort({ createdAt: -1 }).limit(50),
     SpinHistory.find({ userId: id }).sort({ createdAt: -1 }).limit(50),
-    canAccess(req.staff, "force_outcome.manage")
+    // pending Rewards — Super Admin only
+    req.staff?.role === "admin"
       ? ForcedOutcome.find({ userId: id, status: "pending" }).sort({ createdAt: -1 })
       : Promise.resolve([]),
   ]);

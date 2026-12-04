@@ -1,3 +1,4 @@
+import { isStaffRole } from "../../middleware/requireStaff";
 import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import { User } from "../../models/User";
@@ -32,7 +33,7 @@ export async function changeOwnPassword(req: Request, res: Response): Promise<vo
     return;
   }
   const user = await User.findById(req.userId).select("role passwordHash passwordEncrypted");
-  if (!user || (user.role !== "admin" && user.role !== "vendor")) {
+  if (!user || !isStaffRole(user.role)) {
     res.status(403).json({ error: "Dashboard access required" });
     return;
   }
@@ -79,7 +80,7 @@ function profileOf(u: {
     phone: u.phone ?? null,
     avatarUrl: u.avatar ?? null,
     createdAt: u.createdAt,
-    permissions: u.role === "vendor" ? u.permissions ?? [] : [],
+    permissions: isStaffRole(u.role) && u.role !== "admin" ? u.permissions ?? [] : [],
   };
 }
 

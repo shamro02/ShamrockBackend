@@ -1,7 +1,11 @@
 import { Schema, model, Document, Types } from "mongoose";
 
-/** user = player · admin = Super Admin (the dashboard) · vendor = created by an admin (Vendor → Add Vendor). */
-export type UserRole = "user" | "admin" | "vendor";
+/**
+ * user = player · admin = Super Admin (the dashboard) · the staff tree under the admin:
+ * distributor → sub_distributor → vendor → player (middleware/requireStaff.ts).
+ */
+export type UserRole = "user" | "admin" | "distributor" | "sub_distributor" | "vendor";
+export const USER_ROLES: UserRole[] = ["user", "admin", "distributor", "sub_distributor", "vendor"];
 
 export interface IUser extends Document {
   _id: Types.ObjectId;
@@ -14,6 +18,14 @@ export interface IUser extends Document {
   role: UserRole;
   /** Players: the Vendor they belong to (null = none). */
   vendorId: Types.ObjectId | null;
+  /**
+   * Staff tree: the account directly above (a sub-distributor's distributor, a vendor's
+   * sub-distributor). Null for a distributor (directly under the admin) and for a vendor not placed
+   * in the tree yet ("unassigned" — vendors from before the tree existed).
+   */
+  parentId: Types.ObjectId | null;
+  /** Staff tree: every account above, top first (a vendor: [distributor, sub-distributor]). */
+  ancestors: Types.ObjectId[];
   /** Vendors: the dashboard features the admin allowed (config/vendorPermissions.ts). */
   permissions: string[];
   /** Vendors: the balance the admin assigned this Vendor to hand out to its players
@@ -76,9 +88,11 @@ const userSchema = new Schema<IUser>({
   passwordHash: { type: String, required: true },
   passwordEncrypted: { type: String, default: null, select: false },
   balance: { type: Number, required: true, default: 0 },
-  role: { type: String, enum: ["user", "admin", "vendor"], required: true, default: "user" },
+  role: { type: String, enum: USER_ROLES, required: true, default: "user" },
   /** Players: the Vendor they belong to (null = none). */
   vendorId: { type: Schema.Types.ObjectId, ref: "User", default: null },
+  parentId: { type: Schema.Types.ObjectId, ref: "User", default: null },
+  ancestors: { type: [Schema.Types.ObjectId], default: [] },
   /** Vendors: the dashboard features the admin allowed (config/vendorPermissions.ts). */
   permissions: { type: [String], default: [] },
   blockedGames: { type: [String], default: [] },
@@ -128,5 +142,8 @@ userSchema.index({ email: 1 }, { unique: true, partialFilterExpression: { email:
 userSchema.index({ phone: 1 }, { unique: true, partialFilterExpression: { phone: { $type: "string" } } });
 // a Vendor's players
 userSchema.index({ vendorId: 1 });
+// the staff tree: everything under an account (ancestors) and its direct children (parentId)
+userSchema.index({ ancestors: 1 });
+userSchema.index({ parentId: 1 });
 
 export const User = model<IUser>("User", userSchema);

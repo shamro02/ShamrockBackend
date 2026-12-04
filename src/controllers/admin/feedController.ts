@@ -7,7 +7,7 @@ import { User } from "../../models/User";
 import { mintSseTicket, consumeSseTicket } from "../../utils/sseTicket";
 import { eventBus } from "../../realtime/eventBus";
 import { registerSseClient } from "../../realtime/sse";
-import { playerScope, userIdScope, vendorFilter, vendorFilterIds } from "../../middleware/requireStaff";
+import { isStaffRole, playerScope, userIdScope, vendorFilter, vendorFilterIds, vendorIdsUnder } from "../../middleware/requireStaff";
 
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 500;
@@ -61,7 +61,7 @@ export async function getRecentSpins(req: Request, res: Response): Promise<void>
 
   const scope: Record<string, unknown> = { ...(await userIdScope(staff)) };
   // Super Admin: one Vendor's players only (or those without a Vendor)
-  const byVendor = vendorFilter(staff, req.query.vendorId);
+  const byVendor = await vendorFilter(staff, req.query.vendorId);
   if (byVendor) scope.userId = { $in: await vendorFilterIds(byVendor) };
   if (username) {
     // Escape regex metacharacters so a literal search string (e.g. containing "+") can't break the query.
@@ -188,7 +188,7 @@ export async function suggestFeedPlayers(req: Request, res: Response): Promise<v
   const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const players = await User.find({
     ...playerScope(staff),
-    ...(vendorFilter(staff, req.query.vendorId) ?? {}),
+    ...((await vendorFilter(staff, req.query.vendorId)) ?? {}),
     deletedAt: null,
     $or: [{ username: { $regex: escaped, $options: "i" } }, { fullName: { $regex: escaped, $options: "i" } }],
   })
@@ -220,7 +220,7 @@ export async function streamEvents(req: Request, res: Response): Promise<void> {
   // Every Super Admin / Vendor gets live updates (its dashboard pages refresh themselves); a Vendor
   // only ever receives events about its own players (below).
   const user = await User.findById(claim.userId).select("role disabled deletedAt").lean();
-  const allowed = !!user && !user.disabled && !user.deletedAt && (user.role === "admin" || user.role === "vendor");
+  const allowed = !!user && !user.disabled && !user.deletedAt && isStaffRole(user.role);
   if (!allowed) {
     res.status(403).json({ error: "Dashboard access required" });
     return;
@@ -232,10 +232,12 @@ export async function streamEvents(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  // Vendor: only events about its own players.
+  // Vendor: only events about its own players · distributor / sub-distributor: about the players
+  // of every vendor under it (re-read regularly: new players, vendors moved in or out).
   const own = new Set<string>();
   const refresh = async () => {
-    const players = await User.find({ role: "user", vendorId: user._id }).select("_id").lean();
+    const vendorIds = user.role === "vendor" ? [user._id] : await vendorIdsUnder(user._id);
+    const players = await User.find({ role: "user", vendorId: { $in: vendorIds } }).select("_id").lean();
     own.clear();
     for (const p of players) own.add(String(p._id));
   };

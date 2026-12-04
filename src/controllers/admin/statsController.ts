@@ -13,7 +13,7 @@ export async function getStats(req: Request, res: Response): Promise<void> {
 
   const players = playerScope(staff);
   const byPlayer = await userIdScope(staff);
-  const ownIds = staff.role === "vendor" ? new Set((await User.find(players).select("_id").lean()).map((u) => String(u._id))) : null;
+  const ownIds = staff.role !== "admin" ? new Set((await User.find(players).select("_id").lean()).map((u) => String(u._id))) : null;
 
   const [totalPlayers, balanceAgg, todayAgg, pendingForcedOutcomes] = await Promise.all([
     User.countDocuments({ deletedAt: null, ...players }),
@@ -35,7 +35,13 @@ export async function getStats(req: Request, res: Response): Promise<void> {
   const today = todayAgg[0] ?? { spinCount: 0, wagered: 0, won: 0 };
   const online = listOnlineUserIds();
   // Super Admin: how many Vendors (not deleted) there are
-  const totalVendors = staff.role === "admin" ? await User.countDocuments({ role: "vendor", deletedAt: null }) : undefined;
+  // (a distributor / sub-distributor: the vendors under it)
+  const totalVendors =
+    staff.role === "admin"
+      ? await User.countDocuments({ role: "vendor", deletedAt: null })
+      : staff.vendorIds
+        ? await User.countDocuments({ _id: { $in: staff.vendorIds }, deletedAt: null })
+        : undefined;
 
   res.json({
     totalVendors,

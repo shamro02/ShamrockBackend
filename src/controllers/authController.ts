@@ -1,3 +1,5 @@
+import { isStaffRole } from "../middleware/requireStaff";
+import { MAINTENANCE_CODE, isMaintenanceOn } from "./siteProtectionController";
 import { randomUUID } from "crypto";
 import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
@@ -26,8 +28,9 @@ function publicUser(user: {
     fullName: user.fullName ?? null,
     balance: user.balance,
     role: user.role,
-    // Vendors: the dashboard features the admin gave them (their dashboard shows only these)
-    permissions: user.role === "vendor" ? user.permissions ?? [] : [],
+    // Distributors / sub-distributors / vendors: the dashboard features they were given (their
+    // dashboard shows only these)
+    permissions: isStaffRole(user.role) && user.role !== "admin" ? user.permissions ?? [] : [],
     // profile picture (dashboard → Profile)
     avatarUrl: user.avatar ?? null,
     // shown in the player's profile popup on the home page
@@ -80,6 +83,11 @@ export async function login(req: Request, res: Response): Promise<void> {
   }
 
   await syncAdminRole(user);
+  // Maintenance mode: only the Super Admin and Vendors can log in.
+  if (user.role === "user" && (await isMaintenanceOn())) {
+    res.status(503).json({ error: "We're doing some maintenance. Please come back soon.", code: MAINTENANCE_CODE });
+    return;
+  }
   // a fresh login starts a fresh 5-minute idle clock (services/playerIdle.ts)
   if (user.role === "user") await touchActivity(user._id, null, true);
 

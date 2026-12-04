@@ -10,6 +10,7 @@ import { getAdminSiteProtection, updateSiteProtection } from "../controllers/sit
 import { resetAllData } from "../controllers/admin/dataResetController";
 import usersRoutes from "./admin/users";
 import vendorsRoutes from "./admin/vendors";
+import partnersRoutes from "./admin/partners";
 import playerRewardsRoutes from "./admin/playerRewards";
 import balanceReportRoutes from "./admin/balanceReport";
 import forcedOutcomesRoutes from "./admin/forcedOutcomes";
@@ -53,7 +54,10 @@ router.put("/profile/password", asyncHandler(changeOwnPassword));
 router.get("/my-vendor-balance", asyncHandler(getMyVendorBalance));
 // players: per-action permissions in routes/admin/users.ts
 router.use("/users", usersRoutes);
-router.use("/vendors", requireAdminStaff, vendorsRoutes);
+// vendors: who may do what is checked per route (routes/admin/vendors.ts)
+router.use("/vendors", vendorsRoutes);
+// the staff tree: distributors, sub-distributors, the tree view and moving accounts (partnersController)
+router.use("/", partnersRoutes);
 // the Overview page's "Inspect lock" switch (home page + games) — Super Admin only
 router.get("/site-protection", requireAdminStaff, asyncHandler(getAdminSiteProtection));
 router.put("/site-protection", requireAdminStaff, asyncHandler(updateSiteProtection));
@@ -75,7 +79,8 @@ router.delete("/announcements/:id", requireVendorAccess("announcements.manage"),
 router.use("/stats", requireAccess("overview.view"), statsRoutes);
 router.use("/earnings", requireAccess("earnings.view"), earningsRoutes);
 router.use("/balance-report", requireAccess("balance_report.view"), balanceReportRoutes);
-router.use("/forced-outcomes", requireAccess("force_outcome.manage"), forcedOutcomesRoutes);
+// Reward (forced outcomes) — Super Admin only
+router.use("/forced-outcomes", requireAdminStaff, forcedOutcomesRoutes);
 // site-wide settings (they change the game for every player)
 router.use("/game-settings", requireAccess("rtp_control.manage", "game_rtp.manage"), gameSettingsRoutes);
 router.use("/paytable", requireAccess("rtp_control.manage", "game_rtp.manage"), paytableRoutes);
