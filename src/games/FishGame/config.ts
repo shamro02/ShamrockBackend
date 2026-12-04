@@ -1,4 +1,4 @@
-export const BET_LEVELS = [0.1, 0.2, 0.5, 1, 2, 5, 10];
+export const BET_LEVELS = [0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 2.5, 3, 4, 5];
 export const MIN_BET = BET_LEVELS[0];
 export const MAX_BET = BET_LEVELS[BET_LEVELS.length - 1];
 

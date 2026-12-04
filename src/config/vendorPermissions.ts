@@ -67,3 +67,44 @@ export function cleanVendorPermissions(value: unknown): VendorPermission[] | nul
   const wanted = new Set(value);
   return VENDOR_PERMISSION_KEYS.filter((k) => wanted.has(k));
 }
+
+/** Site-wide settings (they change the game for every player): never given to a distributor or
+ * sub-distributor — RTP and game settings stay with the Super Admin. */
+export const SITE_PERMISSION_KEYS: VendorPermission[] = [
+  "jackpot.manage",
+  "lobby_games.manage",
+  "rtp_control.manage",
+  "general_rtp.manage",
+  "game_rtp.manage",
+  "fish_game.manage",
+];
+
+/**
+ * What a new distributor / sub-distributor starts with when nothing is chosen: watching the vendors
+ * and players below it (reports, Live Feed), plus everything a new vendor gets by default — an
+ * account can only pass on what it has itself, so a sub-distributor needs these to give them to its
+ * vendors. (Managing players stays the vendor's job — requireVendorAccess.)
+ */
+export const DEFAULT_PARTNER_PERMISSIONS: VendorPermission[] = VENDOR_PERMISSION_KEYS.filter(
+  (k) =>
+    DEFAULT_VENDOR_PERMISSIONS.includes(k) || k === "earnings.view" || k === "balance_report.view" || k === "live_feed.view"
+);
+
+/**
+ * The permissions an account gets, from what was sent:
+ *  - unknown keys → null (refused);
+ *  - nothing sent → the default for its role;
+ *  - a distributor / sub-distributor never gets the site-wide settings;
+ *  - given by a distributor / sub-distributor (`giverPermissions`): only what the giver has itself.
+ *    The Super Admin passes null (no limit).
+ */
+export function permissionsFor(
+  value: unknown,
+  role: "distributor" | "sub_distributor" | "vendor",
+  giverPermissions: string[] | null
+): VendorPermission[] | null {
+  const partner = role !== "vendor";
+  const cleaned = value === undefined || value === null ? [...(partner ? DEFAULT_PARTNER_PERMISSIONS : DEFAULT_VENDOR_PERMISSIONS)] : cleanVendorPermissions(value);
+  if (!cleaned) return null;
+  return cleaned.filter((k) => !(partner && SITE_PERMISSION_KEYS.includes(k)) && (giverPermissions === null || giverPermissions.includes(k)));
+}

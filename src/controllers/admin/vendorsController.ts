@@ -3,7 +3,7 @@ import { Types } from "mongoose";
 import { randomInt } from "crypto";
 import bcrypt from "bcryptjs";
 import { User } from "../../models/User";
-import { cleanVendorPermissions } from "../../config/vendorPermissions";
+import { cleanVendorPermissions, permissionsFor } from "../../config/vendorPermissions";
 import { encryptPassword, decryptPassword } from "../../utils/passwordVault";
 import { VendorBalanceEntry } from "../../models/VendorBalanceEntry";
 import { moveVendorBalance, recordVendorBalance } from "../../services/vendorBalance";
@@ -16,26 +16,26 @@ import { moveVendorBalance, recordVendorBalance } from "../../services/vendorBal
  * removes a deleted Vendor from the database for good.
  */
 
-const USERNAME_PATTERN = /^[A-Za-z0-9_.-]{3,32}$/;
+export const USERNAME_PATTERN = /^[A-Za-z0-9_.-]{3,32}$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const PHONE_PATTERN = /^[+\d][\d\s()-]{4,24}$/;
-const PASSWORD_MIN_LENGTH = 8;
-const VENDOR_FIELDS = "username fullName email phone permissions vendorBalance disabled deletedAt createdAt +passwordEncrypted";
+export const PASSWORD_MIN_LENGTH = 8;
+const VENDOR_FIELDS = "username fullName email phone permissions vendorBalance parentId ancestors disabled deletedAt createdAt +passwordEncrypted";
 
-const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+export const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-type Check<T> = { ok: true; value: T } | { ok: false; error: string };
+export type Check<T> = { ok: true; value: T } | { ok: false; error: string };
 
 // Every value is checked for its type first (an object where a string belongs is how query
 // injection gets in), then trimmed and validated.
-function checkFullName(value: unknown): Check<string> {
+export function checkFullName(value: unknown): Check<string> {
   const name = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
   if (!name) return { ok: false, error: "Full name is required" };
   if (name.length > 80) return { ok: false, error: "Full name is too long (max 80 characters)" };
   return { ok: true, value: name };
 }
 
-function checkEmail(value: unknown): Check<string | null> {
+export function checkEmail(value: unknown): Check<string | null> {
   if (value === undefined || value === null || value === "") return { ok: true, value: null };
   if (typeof value !== "string") return { ok: false, error: "Invalid email address" };
   const mail = value.trim().toLowerCase() || null;
@@ -43,7 +43,7 @@ function checkEmail(value: unknown): Check<string | null> {
   return { ok: true, value: mail };
 }
 
-function checkPhone(value: unknown): Check<string | null> {
+export function checkPhone(value: unknown): Check<string | null> {
   if (value === undefined || value === null || value === "") return { ok: true, value: null };
   if (typeof value !== "string") return { ok: false, error: "Invalid phone number" };
   const tel = value.trim() || null;
@@ -53,7 +53,7 @@ function checkPhone(value: unknown): Check<string | null> {
 
 // No look-alike characters (0/O, 1/l/I), so a reset password read out or copied by hand is typed right.
 const PASSWORD_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
-function generatePassword(length = 10): string {
+export function generatePassword(length = 10): string {
   for (;;) {
     let out = "";
     for (let i = 0; i < length; i++) out += PASSWORD_CHARS[randomInt(0, PASSWORD_CHARS.length)];
@@ -61,7 +61,7 @@ function generatePassword(length = 10): string {
   }
 }
 
-function readPassword(encrypted: string | null | undefined): string | null {
+export function readPassword(encrypted: string | null | undefined): string | null {
   if (!encrypted) return null;
   try {
     return decryptPassword(encrypted);
@@ -81,10 +81,12 @@ function publicVendor(v: {
   permissions?: string[];
   vendorBalance?: number;
   passwordEncrypted?: string | null;
+  parentId?: Types.ObjectId | null;
+  ancestors?: Types.ObjectId[];
   disabled: boolean;
   deletedAt?: Date | null;
   createdAt: Date;
-}) {
+}, showPassword = true) {
   return {
     _id: String(v._id),
     username: v.username,
@@ -93,7 +95,10 @@ function publicVendor(v: {
     phone: v.phone,
     permissions: v.permissions ?? [],
     vendorBalance: v.vendorBalance ?? 0,
-    password: readPassword(v.passwordEncrypted),
+    password: showPassword ? readPassword(v.passwordEncrypted) : null,
+    // where it sits in the staff tree (null = unassigned — a vendor from before the tree)
+    subDistributorId: v.parentId ? String(v.parentId) : null,
+    distributorId: v.ancestors?.length ? String(v.ancestors[0]) : null,
     disabled: v.disabled,
     deletedAt: v.deletedAt ?? null,
     createdAt: v.createdAt,
@@ -108,11 +113,24 @@ async function findVendor(id: unknown) {
 
 const notFound = (res: Response) => res.status(404).json({ error: "Vendor not found" });
 
-/** GET /api/admin/vendors?status=active|deleted|all — newest first. */
+/**
+ * GET /api/admin/vendors?status=active|deleted|all[&subDistributorId=][&distributorId=] — newest
+ * first. The Super Admin: every vendor; a distributor / sub-distributor: the vendors under it.
+ */
 export async function listVendors(req: Request, res: Response): Promise<void> {
+  const staff = req.staff!;
   const status = String(req.query.status ?? "active");
-  const filter =
+  const filter: Record<string, unknown> =
     status === "deleted" ? { deletedAt: { $ne: null } } : status === "all" ? {} : { deletedAt: null };
+  if (staff.role !== "admin") filter.ancestors = new Types.ObjectId(staff.userId);
+  // narrow to one branch of the tree ("none" = unassigned vendors, Super Admin only)
+  const sub = req.query.subDistributorId;
+  const dist = req.query.distributorId;
+  if (sub === "none" && staff.role === "admin") filter.parentId = null;
+  else if (typeof sub === "string" && Types.ObjectId.isValid(sub)) filter.parentId = new Types.ObjectId(sub);
+  if (typeof dist === "string" && Types.ObjectId.isValid(dist)) {
+    filter.ancestors = staff.role === "admin" ? new Types.ObjectId(dist) : { $all: [new Types.ObjectId(staff.userId), new Types.ObjectId(dist)] };
+  }
   const vendors = await User.find({ role: "vendor", ...filter }).sort({ createdAt: -1 }).select(VENDOR_FIELDS).lean();
   // How many players (not deleted) each Vendor has.
   const counts = await User.aggregate<{ _id: Types.ObjectId; n: number }>([
@@ -120,7 +138,19 @@ export async function listVendors(req: Request, res: Response): Promise<void> {
     { $group: { _id: "$vendorId", n: { $sum: 1 } } },
   ]);
   const byVendor = new Map(counts.map((c) => [String(c._id), c.n]));
-  res.json({ vendors: vendors.map((v) => ({ ...publicVendor(v), playerCount: byVendor.get(String(v._id)) ?? 0 })) });
+  // the names of the sub-distributors / distributors above them
+  const aboveIds = [...new Set(vendors.flatMap((v) => (v.ancestors ?? []).map(String)))];
+  const above = await User.find({ _id: { $in: aboveIds } }).select("username").lean();
+  const nameOf = new Map(above.map((a) => [String(a._id), a.username]));
+  res.json({
+    vendors: vendors.map((v) => ({
+      // a vendor's password: the Super Admin, or the sub-distributor it belongs to
+      ...publicVendor(v, staff.role === "admin" || String(v.parentId) === staff.userId),
+      subDistributorUsername: v.parentId ? nameOf.get(String(v.parentId)) ?? null : null,
+      distributorUsername: v.ancestors?.length ? nameOf.get(String(v.ancestors[0])) ?? null : null,
+      playerCount: byVendor.get(String(v._id)) ?? 0,
+    })),
+  });
 }
 
 /** Players (any status) still belonging to this Vendor — it can't be deleted / purged while it has any. */
@@ -136,10 +166,22 @@ const hasPlayersError = (res: Response, n: number) =>
 
 /** POST /api/admin/vendors { fullName, username, email?, phone?, password, confirmPassword, permissions[] } */
 export async function createVendor(req: Request, res: Response): Promise<void> {
-  const { fullName, username, email, phone, password, confirmPassword, permissions } = req.body ?? {};
+  const staff = req.staff!;
+  const { fullName, username, email, phone, password, confirmPassword, permissions, subDistributorId } = req.body ?? {};
 
-  // The dashboard features this Vendor may use — only known keys (config/vendorPermissions.ts).
-  const perms = cleanVendorPermissions(permissions);
+  // Its place in the tree: always under a sub-distributor. The Super Admin must choose one; a
+  // sub-distributor's new vendor goes under itself.
+  const parentDoc =
+    staff.role === "sub_distributor"
+      ? await User.findById(staff.userId).select("ancestors permissions").lean()
+      : typeof subDistributorId === "string" && Types.ObjectId.isValid(subDistributorId)
+        ? await User.findOne({ _id: subDistributorId, role: "sub_distributor", deletedAt: null }).select("ancestors permissions").lean()
+        : null;
+  if (!parentDoc) return void res.status(400).json({ error: "Choose the sub-distributor this vendor belongs to" });
+
+  // The dashboard features this Vendor may use — only known keys (config/vendorPermissions.ts); a
+  // sub-distributor can only give what it has itself.
+  const perms = permissionsFor(permissions, "vendor", staff.role === "admin" ? null : staff.permissions);
   if (!perms) return void res.status(400).json({ error: "Unknown permission" });
 
   const name = checkFullName(fullName);
@@ -184,6 +226,8 @@ export async function createVendor(req: Request, res: Response): Promise<void> {
     passwordEncrypted: encryptPassword(password),
     role: "vendor",
     permissions: perms,
+    parentId: parentDoc._id,
+    ancestors: [...(parentDoc.ancestors ?? []), parentDoc._id],
     balance: 0,
   });
 
