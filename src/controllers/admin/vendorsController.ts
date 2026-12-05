@@ -1,3 +1,4 @@
+import { USERNAME_TAKEN, isUsernameTaken, retireUsername } from "../../utils/usernames";
 import { Request, Response } from "express";
 import { Types } from "mongoose";
 import { randomInt } from "crypto";
@@ -213,9 +214,9 @@ export async function createVendor(req: Request, res: Response): Promise<void> {
   if (password.length > 128) return void res.status(400).json({ error: "Password is too long" });
   if (password !== confirmPassword) return void res.status(400).json({ error: "Passwords don't match" });
 
-  // Unique across every account (players, admins, vendors) — usernames in any letter case.
-  if (await User.exists({ username: new RegExp(`^${escapeRegex(uname)}$`, "i") })) {
-    return void res.status(409).json({ error: "That username is already taken" });
+  // unique across every account in any letter case, and never a purged account's (utils/usernames.ts)
+  if (await isUsernameTaken(uname)) {
+    return void res.status(409).json({ error: USERNAME_TAKEN });
   }
   if (mail.value && (await User.exists({ email: mail.value }))) {
     return void res.status(409).json({ error: "That email is already used by another account" });
@@ -325,6 +326,7 @@ export async function purgeVendor(req: Request, res: Response): Promise<void> {
   const players = await playersOf(vendor._id);
   if (players > 0) return void hasPlayersError(res, players);
   await User.deleteOne({ _id: vendor._id, role: "vendor" });
+  await retireUsername(vendor.username);
   res.status(204).send();
 }
 

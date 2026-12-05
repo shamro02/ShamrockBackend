@@ -19,6 +19,7 @@ function publicUser(user: {
   fullName?: string | null;
   phone?: string | null;
   createdAt?: Date;
+  playerPasswordChangedAt?: Date | null;
 }) {
   return {
     id: String(user._id),
@@ -36,6 +37,8 @@ function publicUser(user: {
     // shown in the player's profile popup on the home page
     phone: user.phone ?? null,
     createdAt: user.createdAt ? user.createdAt.toISOString() : null,
+    // players may change their own password once (after that their vendor resets it)
+    canChangePassword: user.role === "user" && !user.playerPasswordChangedAt,
   };
 }
 

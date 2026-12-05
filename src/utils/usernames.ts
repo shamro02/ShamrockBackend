@@ -1,0 +1,32 @@
+import { User } from "../models/User";
+import { RetiredUsername } from "../models/RetiredUsername";
+
+/** 3–32 characters: letters, numbers, dot, dash or underscore (players and staff alike). */
+export const USERNAME_RE = /^[A-Za-z0-9_.-]{3,32}$/;
+export const USERNAME_RULE = "Username must be 3–32 characters: letters, numbers, dot, dash or underscore";
+export const USERNAME_TAKEN = "That username is already taken";
+
+const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * True when the username can't be used: some account has it (players, vendors, distributors,
+ * admins — deleted ones too, in any letter case), or it belonged to an account that was purged.
+ * A username is given out once, ever.
+ */
+export async function isUsernameTaken(username: string): Promise<boolean> {
+  const name = username.trim();
+  const [account, retired] = await Promise.all([
+    User.exists({ username: new RegExp(`^${escapeRegex(name)}$`, "i") }),
+    RetiredUsername.exists({ username: name.toLowerCase() }),
+  ]);
+  return Boolean(account || retired);
+}
+
+/** Call when an account is purged: its username is never given out again. */
+export async function retireUsername(username: string): Promise<void> {
+  await RetiredUsername.updateOne(
+    { username: username.trim().toLowerCase() },
+    { $setOnInsert: { retiredAt: new Date() } },
+    { upsert: true }
+  );
+}
