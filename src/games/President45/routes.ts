@@ -15,7 +15,7 @@ type WinTierName = (typeof WIN_TIERS)[number];
 const router = Router();
 
 /**
- * President 45 is a fully offline, client-side game — RNG, win math, and balance are
+ * President 47 (was President 45 — id kept) is a fully offline, client-side game — RNG, win math, and balance are
  * computed entirely in the browser (see frontEnd/src/games/President45/api.ts), nothing here
  * decides or verifies the outcome. This is a pure write-only logging sink: the client reports
  * what already happened, purely for record-keeping alongside every other game's SpinHistory, and

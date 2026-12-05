@@ -8,6 +8,7 @@ import { getLeaderboard, getMyLevel } from "../controllers/leaderboardController
 import { playerBlockedGames } from "../services/vendorAccess";
 import { claimReward, hasOpenReward } from "../services/playerRewards";
 import { asyncHandler } from "../utils/asyncHandler";
+import { changeMyPassword } from "../controllers/passwordController";
 import { markInGame, markLeftGame } from "../realtime/inGame";
 import { getMyWithdrawals, createWithdrawal, cancelWithdrawal } from "../controllers/withdrawalController";
 
@@ -15,6 +16,8 @@ const router = Router();
 
 router.use(requireAuth);
 router.get("/balance", asyncHandler(getBalance));
+/** A player changes their own password — once (controllers/passwordController.ts). */
+router.post("/change-password", asyncHandler(changeMyPassword));
 /** "Still active" signal from the browser while the player really is doing something (about once a
  * minute) — requireAuth above records it. Players are logged out after 5 idle minutes
  * (services/playerIdle.ts). */

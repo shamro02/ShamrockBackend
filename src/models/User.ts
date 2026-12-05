@@ -38,6 +38,9 @@ export interface IUser extends Document {
   favoriteGames: string[];
   fullName: string | null;
   phone: string | null;
+  /** Players: when they changed their own password (allowed once — after that their vendor resets
+   * it). Null = they haven't yet. */
+  playerPasswordChangedAt: Date | null;
   /** Profile picture (dashboard → Profile): a small image as a data URL (256×256, resized in the
    * browser before upload), or null. */
   avatar: string | null;
@@ -105,6 +108,7 @@ const userSchema = new Schema<IUser>({
   deletedAt: { type: Date, default: null },
   lastActiveAt: { type: Date, default: null },
   sessionId: { type: String, default: null },
+  playerPasswordChangedAt: { type: Date, default: null },
   createdAt: { type: Date, default: () => new Date() },
   dailyBonusBoard: {
     type: [{ _id: false, kind: { type: String, enum: ["prize", "empty", "retry"], required: true }, amount: { type: Number, required: true } }],

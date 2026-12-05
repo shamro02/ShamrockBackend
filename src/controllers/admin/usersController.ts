@@ -6,6 +6,7 @@ import { BalanceAdjustment } from "../../models/BalanceAdjustment";
 import { SpinHistory } from "../../models/SpinHistory";
 import { ForcedOutcome } from "../../models/ForcedOutcome";
 import { generateNumericCode } from "../../utils/generateCredentials";
+import { USERNAME_RE, USERNAME_RULE, USERNAME_TAKEN, isUsernameTaken, retireUsername } from "../../utils/usernames";
 import { isOnline } from "../../realtime/presence";
 import { inGameOf, PLAYER_IN_GAME_ERROR } from "../../realtime/inGame";
 import { emitBalanceEvent } from "../../realtime/eventBus";
@@ -40,8 +41,7 @@ async function ensureInScope(req: Request, res: Response): Promise<boolean> {
 async function generateUniqueUsername(): Promise<string> {
   for (let attempt = 0; attempt < 20; attempt++) {
     const candidate = generateNumericCode(6);
-    const exists = await User.exists({ username: candidate });
-    if (!exists) return candidate;
+    if (!(await isUsernameTaken(candidate))) return candidate;
   }
   throw new Error("Could not generate a unique username");
 }
@@ -73,6 +73,9 @@ export async function listUsers(req: Request, res: Response): Promise<void> {
   });
 }
 
+/** A player's password, when the creator chooses it (or a player changes it). */
+export const PLAYER_PASSWORD_MIN = 6;
+
 export async function onlineNow(req: Request, res: Response): Promise<void> {
   const users = await User.find({ deletedAt: null, ...playerScope(req.staff!) }).select("-passwordHash");
   const online = users.filter((u) => isOnline(String(u._id)));
@@ -88,6 +91,35 @@ export async function createUser(req: Request, res: Response): Promise<void> {
   }
   const { fullName, phone, email, startingBalance } = req.body ?? {};
   const balance = Number.isFinite(Number(startingBalance)) ? Number(startingBalance) : env.startingBalance;
+
+  // The creator may choose the username and / or password; whatever is left empty is generated.
+  // A username is given out once, ever (utils/usernames.ts).
+  const wantedUsername = typeof req.body?.username === "string" ? req.body.username.trim() : "";
+  const wantedPassword = typeof req.body?.password === "string" ? req.body.password : "";
+  if (wantedUsername) {
+    if (!USERNAME_RE.test(wantedUsername)) {
+      res.status(400).json({ error: USERNAME_RULE });
+      return;
+    }
+    if (await isUsernameTaken(wantedUsername)) {
+      res.status(409).json({ error: USERNAME_TAKEN });
+      return;
+    }
+  }
+  if (wantedPassword) {
+    if (wantedPassword.length < PLAYER_PASSWORD_MIN) {
+      res.status(400).json({ error: `Password must be at least ${PLAYER_PASSWORD_MIN} characters` });
+      return;
+    }
+    if (wantedPassword.length > 128) {
+      res.status(400).json({ error: "Password is too long" });
+      return;
+    }
+    if (wantedPassword !== req.body?.confirmPassword) {
+      res.status(400).json({ error: "Passwords don't match" });
+      return;
+    }
+  }
 
   if (balance < 0) {
     res.status(400).json({ error: "startingBalance must be non-negative" });
@@ -123,8 +155,8 @@ export async function createUser(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  const username = await generateUniqueUsername();
-  const password = generateNumericCode(6);
+  const username = wantedUsername || (await generateUniqueUsername());
+  const password = wantedPassword || generateNumericCode(6);
   const passwordHash = await bcrypt.hash(password, 10);
 
   let user;
@@ -143,6 +175,11 @@ export async function createUser(req: Request, res: Response): Promise<void> {
   } catch (err) {
     // The player wasn't created — give the Vendor its money back.
     if (startTake) await moveVendorBalance(vendorId, balance);
+    // the same username chosen twice at the same moment: the database's unique index refused one
+    if ((err as { code?: number })?.code === 11000) {
+      res.status(409).json({ error: USERNAME_TAKEN });
+      return;
+    }
     throw err;
   }
 
@@ -307,6 +344,8 @@ export async function purgeUser(req: Request, res: Response): Promise<void> {
     BalanceAdjustment.updateMany({ userId: id, username: null }, { $set: { username: user.username } }),
     ForcedOutcome.deleteMany({ userId: id }),
     User.findByIdAndDelete(id),
+    // its username is never given out again
+    retireUsername(user.username),
   ]);
 
   res.status(204).send();

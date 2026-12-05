@@ -1,3 +1,4 @@
+import { USERNAME_TAKEN, isUsernameTaken, retireUsername } from "../../utils/usernames";
 import { Request, Response } from "express";
 import { Types } from "mongoose";
 import bcrypt from "bcryptjs";
@@ -206,9 +207,9 @@ export async function createPartner(req: Request, res: Response): Promise<void> 
   if (password.length > 128) return void res.status(400).json({ error: "Password is too long" });
   if (password !== confirmPassword) return void res.status(400).json({ error: "Passwords don't match" });
 
-  // unique across every account, usernames in any letter case
-  if (await User.exists({ username: new RegExp(`^${escapeRegex(uname)}$`, "i") })) {
-    return void res.status(409).json({ error: "That username is already taken" });
+  // unique across every account in any letter case, and never a purged account's (utils/usernames.ts)
+  if (await isUsernameTaken(uname)) {
+    return void res.status(409).json({ error: USERNAME_TAKEN });
   }
   if (mail.value && (await User.exists({ email: mail.value }))) {
     return void res.status(409).json({ error: "That email is already used by another account" });
@@ -337,6 +338,7 @@ export async function purgePartner(req: Request, res: Response): Promise<void> {
   const n = await childrenOf(account._id);
   if (n > 0) return void hasChildrenError(res, role, n);
   await User.deleteOne({ _id: account._id, role });
+  await retireUsername(account.username);
   res.status(204).send();
 }
 
