@@ -19,7 +19,7 @@ router.get("/balance", asyncHandler(getBalance));
 /** A player changes their own password — once (controllers/passwordController.ts). */
 router.post("/change-password", asyncHandler(changeMyPassword));
 /** "Still active" signal from the browser while the player really is doing something (about once a
- * minute) — requireAuth above records it. Players are logged out after 5 idle minutes
+ * minute) — requireAuth above records it. Every account is logged out after 5 idle minutes
  * (services/playerIdle.ts). */
 router.post("/activity", (_req, res) => {
   res.status(204).send();

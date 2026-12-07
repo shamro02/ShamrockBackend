@@ -3,7 +3,8 @@ import { Types } from "mongoose";
 import { User } from "../models/User";
 
 /**
- * Players are logged out after 5 minutes without activity (home page and games).
+ * Every account is logged out after 5 minutes without activity: players (home page and games), the
+ * Super Admin and all staff (their dashboards).
  *
  * The browser does the visible part (frontEnd src/auth/IdleLogout.tsx: a 30-second warning, then
  * logout). The server enforces it too, so a login left idle can't keep being used:
@@ -14,7 +15,7 @@ import { User } from "../models/User";
  *     in-game heartbeat), which would otherwise keep an idle player logged in forever;
  *   - requireAuth rejects a player whose lastActiveAt is older than IDLE_LIMIT_MS + GRACE_MS with
  *     401 { code: "IDLE_TIMEOUT" }, and the browser logs out.
- * Only role "user" (players). The Super Admin and Vendors are not affected.
+ * Every role — players, the Super Admin, distributors, sub-distributors and vendors.
  */
 
 export const IDLE_LIMIT_MS = 5 * 60_000;
