@@ -91,8 +91,8 @@ export async function login(req: Request, res: Response): Promise<void> {
     res.status(503).json({ error: "We're doing some maintenance. Please come back soon.", code: MAINTENANCE_CODE });
     return;
   }
-  // a fresh login starts a fresh 5-minute idle clock (services/playerIdle.ts)
-  if (user.role === "user") await touchActivity(user._id, null, true);
+  // a fresh login starts a fresh 5-minute idle clock (services/playerIdle.ts) — every role
+  await touchActivity(user._id, null, true);
 
   // One login per account: this login becomes the account's only valid one — any other device or
   // browser still signed in is logged out on its next request (middleware/requireAuth.ts).

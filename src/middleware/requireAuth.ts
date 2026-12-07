@@ -39,13 +39,15 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       res.status(401).json({ error: "Your account was logged in on another device", code: SESSION_REPLACED_CODE });
       return;
     }
-    // Players: logged out after 5 minutes without activity (services/playerIdle.ts).
+    // Every account (players, the Super Admin and all staff): logged out after 5 minutes without
+    // activity (services/playerIdle.ts). A report of play that already happened is never refused.
+    if (isIdleExpired(user.lastActiveAt) && !settlesPastPlay(req)) {
+      res.status(401).json({ error: "Logged out after 5 minutes of inactivity", code: IDLE_TIMEOUT_CODE });
+      return;
+    }
+    // first request since this existed: start their clock; an action they sent: record it
+    if (!user.lastActiveAt || countsAsActivity(req)) await touchActivity(userId, user.lastActiveAt);
     if (user.role === "user") {
-      // (a report of play that already happened is never refused — see settlesPastPlay)
-      if (isIdleExpired(user.lastActiveAt) && !settlesPastPlay(req)) {
-        res.status(401).json({ error: "Logged out after 5 minutes of inactivity", code: IDLE_TIMEOUT_CODE });
-        return;
-      }
       // Maintenance mode (Super Admin → Overview): players can't play or use their account. They stay
       // logged in (GET /api/auth/me still answers) and a report of play that already happened is
       // still accepted, so nothing is lost.
@@ -53,8 +55,6 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
         res.status(503).json({ error: "We're doing some maintenance. Please come back soon.", code: MAINTENANCE_CODE });
         return;
       }
-      // first request since this existed: start their clock; a player action: record it
-      if (!user.lastActiveAt || countsAsActivity(req)) await touchActivity(userId, user.lastActiveAt);
     }
     req.userId = userId;
     markActive(userId);
