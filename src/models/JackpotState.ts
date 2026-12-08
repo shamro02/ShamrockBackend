@@ -72,7 +72,7 @@ const tierAutoSchema = new Schema<JackpotTierAuto>(
   { _id: false }
 );
 
-export const DEFAULT_JACKPOT_AMOUNTS: JackpotTierValues = { jackpot: 2000, major: 500, minor: 100, mini: 25 };
+export const DEFAULT_JACKPOT_AMOUNTS: JackpotTierValues = { jackpot: 5000, major: 2500, minor: 100, mini: 20 };
 
 const jackpotStateSchema = new Schema<IJackpotState>(
   {
