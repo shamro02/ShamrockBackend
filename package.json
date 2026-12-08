@@ -21,7 +21,8 @@
     "express-rate-limit": "^7.4.0",
     "helmet": "^7.1.0",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.5.0"
+    "mongoose": "^8.5.0",
+    "svg-captcha": "^1.4.0"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",

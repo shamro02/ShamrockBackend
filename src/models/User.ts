@@ -48,6 +48,9 @@ export interface IUser extends Document {
   deletedAt: Date | null;
   /** Players: when they last did something (services/playerIdle.ts — logged out after 5 idle minutes). */
   lastActiveAt?: Date | null;
+  /** Vendors: logged out for inactivity — the next login must also enter the code shown
+   * (services/captcha.ts). Cleared by that login. */
+  idleLocked?: boolean;
   /** The account's one current login (a new login replaces it — the old device is logged out).
    * Null until the first login after this was added. */
   sessionId?: string | null;
@@ -107,6 +110,7 @@ const userSchema = new Schema<IUser>({
   disabled: { type: Boolean, required: true, default: false },
   deletedAt: { type: Date, default: null },
   lastActiveAt: { type: Date, default: null },
+  idleLocked: { type: Boolean, default: false },
   sessionId: { type: String, default: null },
   playerPasswordChangedAt: { type: Date, default: null },
   createdAt: { type: Date, default: () => new Date() },
