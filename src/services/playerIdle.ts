@@ -19,6 +19,8 @@ import { User } from "../models/User";
  */
 
 export const IDLE_LIMIT_MS = 5 * 60_000;
+/** Vendors are logged out after 60 minutes without activity instead (then the code to log in again). */
+export const VENDOR_IDLE_LIMIT_MS = 60 * 60_000;
 /** The signal comes about once a minute, so allow for one late signal before the server says no. */
 export const GRACE_MS = 90_000;
 /** Don't write lastActiveAt more often than this for one player. */
@@ -28,8 +30,8 @@ export const IDLE_TIMEOUT_CODE = "IDLE_TIMEOUT";
 
 /** Is this player past the idle limit? (A player never seen yet — e.g. logged in before this
  * existed — is not; their clock starts now.) */
-export function isIdleExpired(lastActiveAt: Date | null | undefined, now = Date.now()): boolean {
-  return !!lastActiveAt && now - lastActiveAt.getTime() > IDLE_LIMIT_MS + GRACE_MS;
+export function isIdleExpired(lastActiveAt: Date | null | undefined, now = Date.now(), limitMs = IDLE_LIMIT_MS): boolean {
+  return !!lastActiveAt && now - lastActiveAt.getTime() > limitMs + GRACE_MS;
 }
 
 /** Requests that count as the player doing something: anything that isn't a plain read, except

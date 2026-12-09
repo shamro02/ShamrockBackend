@@ -6,6 +6,7 @@ import bcrypt from "bcryptjs";
 import { IUser, User, UserRole } from "../models/User";
 import { signToken } from "../utils/jwt";
 import { touchActivity } from "../services/playerIdle";
+import { checkCaptcha } from "../services/captcha";
 import { env } from "../config/env";
 
 function publicUser(user: {
@@ -90,6 +91,20 @@ export async function login(req: Request, res: Response): Promise<void> {
   if (user.role === "user" && (await isMaintenanceOn())) {
     res.status(503).json({ error: "We're doing some maintenance. Please come back soon.", code: MAINTENANCE_CODE });
     return;
+  }
+  // A Vendor logged out for inactivity must also type the code shown (services/captcha.ts) — only
+  // then; every other login is unchanged. The code is used up whether it's right or wrong.
+  if (user.role === "vendor" && user.idleLocked) {
+    const { captchaId, captchaCode } = req.body ?? {};
+    if (!captchaId || !captchaCode) {
+      res.status(401).json({ error: "Please type the code shown", code: "CAPTCHA_REQUIRED" });
+      return;
+    }
+    if (!checkCaptcha(captchaId, captchaCode)) {
+      res.status(401).json({ error: "Wrong code — please type the new one", code: "CAPTCHA_WRONG" });
+      return;
+    }
+    await User.updateOne({ _id: user._id }, { $set: { idleLocked: false } });
   }
   // a fresh login starts a fresh 5-minute idle clock (services/playerIdle.ts) — every role
   await touchActivity(user._id, null, true);
