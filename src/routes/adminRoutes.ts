@@ -12,7 +12,7 @@ import usersRoutes from "./admin/users";
 import vendorsRoutes from "./admin/vendors";
 import partnersRoutes from "./admin/partners";
 import playerRewardsRoutes from "./admin/playerRewards";
-import balanceReportRoutes from "./admin/balanceReport";
+import transactionsRoutes from "./admin/transactions";
 import forcedOutcomesRoutes from "./admin/forcedOutcomes";
 import gameSettingsRoutes from "./admin/gameSettings";
 import paytableRoutes from "./admin/paytable";
@@ -78,7 +78,7 @@ router.put("/announcements/:id", requireVendorAccess("announcements.manage"), as
 router.delete("/announcements/:id", requireVendorAccess("announcements.manage"), asyncHandler(deleteAnnouncement));
 router.use("/stats", requireAccess("overview.view"), statsRoutes);
 router.use("/earnings", requireAccess("earnings.view"), earningsRoutes);
-router.use("/balance-report", requireAccess("balance_report.view"), balanceReportRoutes);
+router.use("/transactions", requireAccess("transactions.view"), transactionsRoutes);
 // Reward (forced outcomes) — Super Admin only
 router.use("/forced-outcomes", requireAdminStaff, forcedOutcomesRoutes);
 // site-wide settings (they change the game for every player)

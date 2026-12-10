@@ -3,6 +3,7 @@ import { Types } from "mongoose";
 import bcrypt from "bcryptjs";
 import { User } from "../../models/User";
 import { BalanceAdjustment } from "../../models/BalanceAdjustment";
+import { Transaction } from "../../models/Transaction";
 import { SpinHistory } from "../../models/SpinHistory";
 import { ForcedOutcome } from "../../models/ForcedOutcome";
 import { generateNumericCode } from "../../utils/generateCredentials";
@@ -459,6 +460,24 @@ export async function adjustUserBalance(req: Request, res: Response): Promise<vo
       playerUsername: user.username,
     }).catch((err) => console.error("Could not record a vendor balance move", err));
   }
+
+  // Transactions Report: both sides of the move in one row (never blocks the change itself)
+  await Transaction.create({
+    type: action === "add" ? "add" : "redeem",
+    amount,
+    playerId: user._id,
+    vendorId,
+    playerBalanceBefore: previousBalance,
+    playerBalanceAfter: user.balance,
+    vendorBalanceBefore: vendorMove?.previousBalance ?? null,
+    vendorBalanceAfter: vendorMove?.newBalance ?? null,
+    createdBy: req.userId,
+    playerUsername: user.username,
+    vendorUsername: vendorMove?.username ?? null,
+    createdByUsername: admin?.username ?? null,
+    adjustmentId: adjustment._id,
+    createdAt: adjustment.createdAt,
+  }).catch((err) => console.error("Could not record a transaction", err));
 
   emitBalanceEvent({
     userId: String(user._id),

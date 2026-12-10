@@ -156,14 +156,38 @@ export interface HoldStage {
 
 export const HOLD_STAGE_COUNT = 7;
 export const DEFAULT_HOLD_STAGES: HoldStage[] = [
-  { collect: 100, release: 50, percent: 0 },
-  { collect: 200, release: 120, percent: 0 },
-  { collect: 300, release: 180, percent: 0 },
-  { collect: 500, release: 300, percent: 0 },
-  { collect: 700, release: 420, percent: 0 },
-  { collect: 1000, release: 600, percent: 0 },
-  { collect: 1500, release: 900, percent: 0 },
+  { collect: 20, release: 35, collectRtp: 40, releaseRtp: 120, percent: 100 },
+  { collect: 50, release: 40, collectRtp: 40, releaseRtp: 120, percent: 100 },
+  { collect: 80, release: 50, collectRtp: 40, releaseRtp: 120, percent: 100 },
+  { collect: 120, release: 80, collectRtp: 40, releaseRtp: 120, percent: 100 },
+  { collect: 180, release: 100, collectRtp: 40, releaseRtp: 120, percent: 100 },
+  { collect: 250, release: 165, collectRtp: 40, releaseRtp: 120, percent: 100 },
+  { collect: 300, release: 230, collectRtp: 40, releaseRtp: 150, percent: 100 },
 ];
+
+/** The house's share of a cycle by default (%): the default releases total 70% of the collects. */
+export const DEFAULT_HOUSE_PERCENT = 30;
+
+/** Scales the releases (keeping their shape) so they total (100 − housePercent)% of the collects;
+ * rounded to cents, the last segment taking the rounding difference. */
+export function scaleReleases(collects: number[], releases: number[], housePercent: number): number[] {
+  const totalCollect = collects.reduce((a, b) => a + b, 0);
+  const totalRelease = releases.reduce((a, b) => a + b, 0);
+  if (!(totalRelease > 0) || !(totalCollect > 0)) return releases;
+  const target = Math.round(totalCollect * (100 - housePercent)) / 100;
+  const out = releases.map((r) => Math.round((r * target * 100) / totalRelease) / 100);
+  const diff = Math.round((target - out.reduce((a, b) => a + b, 0)) * 100) / 100;
+  out[out.length - 1] = Math.round((out[out.length - 1] + diff) * 100) / 100;
+  return out;
+}
+
+/** The house's share (%) the saved releases give over a cycle: 1 − total release ÷ total collect. */
+export function impliedHousePercent(stages: HoldStage[]): number {
+  const c = stages.reduce((a, st) => a + st.collect, 0);
+  const r = stages.reduce((a, st) => a + st.release, 0);
+  if (!(c > 0)) return DEFAULT_HOUSE_PERCENT;
+  return Math.min(Math.max(Math.round((1 - r / c) * 1000) / 10, 0), 99);
+}
 
 /** The segments a setting plays: as saved (settings saved with fewer segments, from before there
  * were HOLD_STAGE_COUNT, keep playing those until the admin saves all HOLD_STAGE_COUNT), or the defaults when it has none. */

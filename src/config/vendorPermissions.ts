@@ -21,7 +21,7 @@ export const VENDOR_PERMISSION_KEYS = [
   "balance.remove",
   // Reports
   "earnings.view",
-  "balance_report.view",
+  "transactions.view",
   "live_feed.view",
   // Game control — Reward is Super Admin only now: never given to anyone (kept as a key so accounts
   // that still have it stored load without errors)
@@ -98,7 +98,7 @@ export const DEFAULT_PARTNER_PERMISSIONS: VendorPermission[] = VENDOR_PERMISSION
   (k) =>
     DEFAULT_VENDOR_PERMISSIONS.includes(k) ||
     k === "earnings.view" ||
-    k === "balance_report.view" ||
+    k === "transactions.view" ||
     k === "live_feed.view" ||
     k.startsWith("accounts.")
 );

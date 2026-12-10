@@ -6,6 +6,9 @@ import { User } from "../../models/User";
 import {
   ALL_GAMES,
   DEFAULT_HOLD_STAGES,
+  DEFAULT_HOUSE_PERCENT,
+  impliedHousePercent,
+  scaleReleases,
   HOLD_STAGE_COUNT,
   savedStages,
   PAY_SPIN_CAP_PERCENT,
@@ -32,7 +35,8 @@ const router = Router();
 
 const DEFAULTS = {
   enabled: false,
-  stages: DEFAULT_HOLD_STAGES.map((st) => ({ collect: st.collect, release: st.release, collectRtp: 40, releaseRtp: 120, percent: st.percent ?? 0 })),
+  housePercent: DEFAULT_HOUSE_PERCENT,
+  stages: DEFAULT_HOLD_STAGES.map((st) => ({ collect: st.collect, release: st.release, collectRtp: st.collectRtp ?? 40, releaseRtp: st.releaseRtp ?? 120, percent: st.percent ?? 0 })),
 };
 const round = (n: number) => Math.round(n * 100) / 100;
 const NO_VENDOR = "none";
@@ -77,6 +81,8 @@ const rowOf = (vendorKey: string, vendor: string, doc: HoldDoc) => {
             releaseRtp: typeof st.releaseRtp === "number" ? st.releaseRtp : s.rtpMax,
             percent: typeof st.percent === "number" ? st.percent : 0,
           })),
+          // saved before the house % existed: what its releases give over a cycle
+          housePercent: typeof s.housePercent === "number" ? s.housePercent : impliedHousePercent(savedStages(s.stages)),
           /** How many segments the saved setting plays (fewer than HOLD_STAGE_COUNT: saved before there were that many). */
           savedSegments: savedStages(s.stages).length,
           updatedAt: s.updatedAt ?? null,
@@ -97,13 +103,16 @@ router.get(
     res.json({
       paySpinCapPercent: PAY_SPIN_CAP_PERCENT,
       paySpinMinBetX: PAY_SPIN_MIN_BET_X,
+      /** What the dashboard's Default button fills in. */
+      defaults: DEFAULTS,
       // players without a Vendor only when there are any bets (or a setting) for them
       vendors: rows.filter((r) => r.vendorKey !== NO_VENDOR || r.hold !== 0 || r.payable !== 0 || r.setting.enabled),
     });
   })
 );
 
-/** PUT /api/admin/game-hold/:vendorKey { enabled, stages: [{ collect, release, collectRtp, releaseRtp, percent }] × 4 }
+/** PUT /api/admin/game-hold/:vendorKey { enabled, housePercent, stages: [{ collect, release, collectRtp, releaseRtp }] × 7 }
+ * — the releases are scaled to (100 − housePercent)% of the collects; every segment's % to house is 100.
  * — changing only RTPs or percents keeps the segment the pool is in (they apply right away).
  * — vendorKey is the Vendor's id, or "none" for players without a Vendor. */
 router.put(
@@ -120,13 +129,19 @@ router.put(
     const b = req.body ?? {};
     const enabled = b.enabled === true;
     const rawStages: unknown[] = Array.isArray(b.stages) ? b.stages : [];
+    // every segment sends all that's left to the house hold pool; the house's share is set by
+    // housePercent, which scales the releases (their shape kept) to (100 − it)% of the collects
     const stages = rawStages.map((st: any) => ({
       collect: Number(st?.collect),
       release: Number(st?.release),
       collectRtp: Number(st?.collectRtp),
       releaseRtp: Number(st?.releaseRtp),
-      percent: st?.percent === undefined || st?.percent === "" ? 0 : Number(st.percent),
+      percent: 100,
     }));
+    const housePercent = b.housePercent === undefined || b.housePercent === null || b.housePercent === "" ? DEFAULT_HOUSE_PERCENT : Number(b.housePercent);
+    if (!Number.isFinite(housePercent) || housePercent < 0 || housePercent >= 100) {
+      return void res.status(400).json({ error: "The house % must be from 0 to below 100" });
+    }
     if (stages.length !== HOLD_STAGE_COUNT) return void res.status(400).json({ error: `There must be ${HOLD_STAGE_COUNT} segments` });
     if (!stages.flatMap((st) => [st.collect, st.release, st.collectRtp, st.releaseRtp, st.percent]).every(Number.isFinite)) {
       return void res.status(400).json({ error: "Every field must be a number" });
@@ -137,7 +152,6 @@ router.put(
         const n = i + 1;
         if (st.collect <= 0) return void res.status(400).json({ error: `Segment ${n}: the collect amount must be above 0` });
         if (st.release <= 0) return void res.status(400).json({ error: `Segment ${n}: the release amount must be above 0` });
-        if (st.percent < 0 || st.percent > 100) return void res.status(400).json({ error: `Segment ${n}: the % to the house hold pool must be from 0 to 100` });
         if (st.collectRtp < 0 || st.collectRtp >= 100) {
           return void res.status(400).json({ error: `Segment ${n}: collect RTP must be from 0 to below 100%, or the pool can never grow` });
         }
@@ -148,8 +162,11 @@ router.put(
       // a release bigger than what the segment holds takes the rest from the house hold pool — even
       // below 0, so there's nothing to check here
     }
+    const scaled = scaleReleases(stages.map((st) => st.collect), stages.map((st) => st.release), housePercent);
+    stages.forEach((st, i) => (st.release = scaled[i]));
     const setting = {
       enabled,
+      housePercent: round(housePercent),
       stages: stages.map((st) => ({
         collect: round(st.collect),
         release: round(st.release),
