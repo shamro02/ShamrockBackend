@@ -11,11 +11,17 @@ import { asyncHandler } from "../utils/asyncHandler";
 import { changeMyPassword } from "../controllers/passwordController";
 import { markInGame, markLeftGame } from "../realtime/inGame";
 import { getMyWithdrawals, createWithdrawal, cancelWithdrawal } from "../controllers/withdrawalController";
+import { balanceStream, balanceStreamTicket } from "../controllers/balanceStreamController";
 
 const router = Router();
 
+// The live balance stream authenticates with a short-lived ticket (EventSource can't send the
+// Bearer header), so it stays outside requireAuth below.
+router.get("/balance-stream", asyncHandler(balanceStream));
+
 router.use(requireAuth);
 router.get("/balance", asyncHandler(getBalance));
+router.get("/balance-stream-ticket", asyncHandler(balanceStreamTicket));
 /** A player changes their own password — once (controllers/passwordController.ts). */
 router.post("/change-password", asyncHandler(changeMyPassword));
 /** "Still active" signal from the browser while the player really is doing something (about once a

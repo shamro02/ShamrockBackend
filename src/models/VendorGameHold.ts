@@ -44,6 +44,9 @@ export interface IVendorGameHold extends Document {
     /** 4 segments, played in turn and then again from the first: collect to this much, release that
      * much, then `percent` % of what's left to the house hold pool. */
     stages: { collect: number; release: number; collectRtp?: number | null; releaseRtp?: number | null; percent?: number | null }[];
+    /** The house's share of each cycle (%): the releases are scaled so they total (100 − this)% of the
+     * collects, and every segment sends 100% of what's left to the house hold pool. null = saved before it. */
+    housePercent?: number | null;
     rtpMin: number;
     rtpMax: number;
     updatedBy: string | null;
@@ -88,6 +91,7 @@ const vendorGameHoldSchema = new Schema<IVendorGameHold>(
             ],
             default: undefined,
           },
+          housePercent: { type: Number, default: null },
           rtpMin: { type: Number, default: 40 },
           rtpMax: { type: Number, default: 120 },
           updatedBy: { type: String, default: null },

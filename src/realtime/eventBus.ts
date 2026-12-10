@@ -45,7 +45,8 @@ export interface PresenceEvent {
 }
 
 export const eventBus = new EventEmitter();
-eventBus.setMaxListeners(50);
+// one listener per open dashboard and per player home page (balance stream): no cap
+eventBus.setMaxListeners(0);
 
 /** Players' full name and Vendor for the Live Feed, cached briefly so a spin doesn't cost a lookup
  * each time (a renamed / moved player shows the change within PLAYER_INFO_TTL_MS). */
