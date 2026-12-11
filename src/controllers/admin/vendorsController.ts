@@ -9,6 +9,7 @@ import type { Staff } from "../../middleware/requireStaff";
 import { encryptPassword, decryptPassword } from "../../utils/passwordVault";
 import { VendorBalanceEntry } from "../../models/VendorBalanceEntry";
 import { moveVendorBalance, recordVendorBalance } from "../../services/vendorBalance";
+import { startDefaultHold } from "../../services/houseHold";
 
 /**
  * Vendors (dashboard → Vendor → Add Vendor). Behind requireAuth + requireAdmin (routes/adminRoutes.ts),
@@ -239,6 +240,8 @@ export async function createVendor(req: Request, res: Response): Promise<void> {
     ancestors: [...(parentDoc.ancestors ?? []), parentDoc._id],
     balance: 0,
   });
+  // new Vendors start in Game Hold mode with the default segments (Game Hold page → Default)
+  await startDefaultHold(vendor._id as Types.ObjectId).catch((err) => console.error("default game hold failed", err));
 
   res.status(201).json({ vendor: publicVendor(vendor.toObject()) });
 }
