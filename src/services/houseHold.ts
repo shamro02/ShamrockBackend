@@ -129,6 +129,45 @@ export async function vendorHold(vendorId: Types.ObjectId | null) {
   return holdDoc(vendorId);
 }
 
+/** A new Vendor starts in Game Hold mode with the default segments (DEFAULT_HOLD_STAGES) and house %,
+ * at segment 1 collecting — same as the admin switching it on with Default. Does nothing if the
+ * Vendor's hold already has a setting. */
+export async function startDefaultHold(vendorId: Types.ObjectId): Promise<void> {
+  const doc = await holdDoc(vendorId);
+  if (doc.setting) return;
+  const stages = DEFAULT_HOLD_STAGES.map((st) => ({
+    collect: st.collect,
+    release: st.release,
+    collectRtp: st.collectRtp ?? 60,
+    releaseRtp: st.releaseRtp ?? 100,
+    percent: 100,
+  }));
+  const scaled = scaleReleases(stages.map((st) => st.collect), stages.map((st) => st.release), DEFAULT_HOUSE_PERCENT);
+  stages.forEach((st, i) => (st.release = scaled[i]));
+  await VendorGameHold.updateOne(
+    { vendorKey: keyOf(vendorId), gameId: ALL_GAMES, setting: null },
+    {
+      $set: {
+        setting: {
+          enabled: true,
+          housePercent: DEFAULT_HOUSE_PERCENT,
+          stages,
+          rtpMin: stages[0].collectRtp,
+          rtpMax: stages[0].releaseRtp,
+          updatedBy: null,
+          updatedAt: new Date(),
+        },
+        phase: "collect",
+        holdStage: 0,
+        holdMark: holdPool(doc),
+        phaseStartedAt: new Date(),
+        phaseWagered: doc.wagered,
+        phaseWon: doc.won,
+      },
+    }
+  );
+}
+
 // --- Game Hold mode (each Vendor's own setting, saved on its hold) ----------------------------------------------
 //
 // Two pools per Vendor (all its games):
@@ -156,13 +195,13 @@ export interface HoldStage {
 
 export const HOLD_STAGE_COUNT = 7;
 export const DEFAULT_HOLD_STAGES: HoldStage[] = [
-  { collect: 20, release: 35, collectRtp: 40, releaseRtp: 120, percent: 100 },
-  { collect: 50, release: 40, collectRtp: 40, releaseRtp: 120, percent: 100 },
-  { collect: 80, release: 50, collectRtp: 40, releaseRtp: 120, percent: 100 },
-  { collect: 120, release: 80, collectRtp: 40, releaseRtp: 120, percent: 100 },
-  { collect: 180, release: 100, collectRtp: 40, releaseRtp: 120, percent: 100 },
-  { collect: 250, release: 165, collectRtp: 40, releaseRtp: 120, percent: 100 },
-  { collect: 300, release: 230, collectRtp: 40, releaseRtp: 150, percent: 100 },
+  { collect: 20, release: 35, collectRtp: 60, releaseRtp: 100, percent: 100 },
+  { collect: 50, release: 40, collectRtp: 60, releaseRtp: 100, percent: 100 },
+  { collect: 80, release: 50, collectRtp: 60, releaseRtp: 100, percent: 100 },
+  { collect: 120, release: 80, collectRtp: 60, releaseRtp: 100, percent: 100 },
+  { collect: 180, release: 100, collectRtp: 60, releaseRtp: 100, percent: 100 },
+  { collect: 250, release: 165, collectRtp: 60, releaseRtp: 120, percent: 100 },
+  { collect: 300, release: 230, collectRtp: 60, releaseRtp: 150, percent: 100 },
 ];
 
 /** The house's share of a cycle by default (%): the default releases total 70% of the collects. */
@@ -208,6 +247,9 @@ function paySpinCap(release: number, betAmount: number): number {
  * (releaseRtp − collectRtp) as the collect amount fills; releasing starts at releaseRtp and falls by it
  * as the release amount is paid — so the change is gradual, never a jump. */
 const SLIDE_SHARE = 0.25;
+/** Releasing never plays below this RTP %, however the slide or the setting goes: at 100% or less the
+ * benchmark pool wouldn't come down, so the release would never finish and the cycle would stall. */
+export const RELEASE_RTP_FLOOR = 101;
 
 export interface GameHoldRules {
   /** collectRtp / releaseRtp / percent are always filled in here (holdRulesOf). */
@@ -293,7 +335,7 @@ export function holdTargetRtp(rules: GameHoldRules, c: HoldCycle, pool: number):
   const t = Math.min(Math.max(done / Math.max(amount, 1e-9), 0), 1);
   const st = rules.stages[c.stage];
   const slide = (st.releaseRtp - st.collectRtp) * SLIDE_SHARE;
-  return c.phase === "collect" ? st.collectRtp + slide * t : st.releaseRtp - slide * t;
+  return c.phase === "collect" ? st.collectRtp + slide * t : Math.max(st.releaseRtp - slide * t, RELEASE_RTP_FLOOR);
 }
 
 /** The most a paid spin may win while releasing (`pool` with its bet already counted). */

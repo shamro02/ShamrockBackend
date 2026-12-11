@@ -2,6 +2,8 @@ import { Request, Response } from "express";
 import { User } from "../../models/User";
 import { SpinHistory } from "../../models/SpinHistory";
 import { ForcedOutcome } from "../../models/ForcedOutcome";
+import { VendorGameHold } from "../../models/VendorGameHold";
+import { ALL_GAMES } from "../../services/houseHold";
 import { listOnlineUserIds } from "../../realtime/presence";
 import { playerScope, userIdScope } from "../../middleware/requireStaff";
 
@@ -15,7 +17,12 @@ export async function getStats(req: Request, res: Response): Promise<void> {
   const byPlayer = await userIdScope(staff);
   const ownIds = staff.role !== "admin" ? new Set((await User.find(players).select("_id").lean()).map((u) => String(u._id))) : null;
 
-  const [totalPlayers, balanceAgg, todayAgg, pendingForcedOutcomes] = await Promise.all([
+  // the house hold pools in scope: every Vendor's (and "No vendor") for the admin, the Vendors
+  // under a distributor / sub-distributor, a Vendor's own
+  const holdKeys =
+    staff.role === "admin" ? null : staff.role === "vendor" ? [String(staff.userId)] : (staff.vendorIds ?? []).map(String);
+
+  const [totalPlayers, balanceAgg, todayAgg, pendingForcedOutcomes, holdAgg] = await Promise.all([
     User.countDocuments({ deletedAt: null, ...players }),
     User.aggregate([{ $match: players }, { $group: { _id: null, totalBalance: { $sum: "$balance" } } }]),
     SpinHistory.aggregate([
@@ -30,6 +37,10 @@ export async function getStats(req: Request, res: Response): Promise<void> {
       },
     ]),
     ForcedOutcome.countDocuments({ status: "pending", ...byPlayer }),
+    VendorGameHold.aggregate([
+      { $match: { gameId: ALL_GAMES, ...(holdKeys ? { vendorKey: { $in: holdKeys } } : {}) } },
+      { $group: { _id: null, housePool: { $sum: "$vendorShareTaken" } } },
+    ]),
   ]);
 
   const today = todayAgg[0] ?? { spinCount: 0, wagered: 0, won: 0 };
@@ -50,5 +61,7 @@ export async function getStats(req: Request, res: Response): Promise<void> {
     totalBalance: balanceAgg[0]?.totalBalance ?? 0,
     today: { spinCount: today.spinCount, wagered: today.wagered, won: today.won },
     pendingForcedOutcomes,
+    /** The house hold pool available right now (Game Hold: what the house kept from the segments). */
+    houseHoldPool: Math.round((holdAgg[0]?.housePool ?? 0) * 100) / 100,
   });
 }

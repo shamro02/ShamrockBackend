@@ -36,7 +36,7 @@ const router = Router();
 const DEFAULTS = {
   enabled: false,
   housePercent: DEFAULT_HOUSE_PERCENT,
-  stages: DEFAULT_HOLD_STAGES.map((st) => ({ collect: st.collect, release: st.release, collectRtp: st.collectRtp ?? 40, releaseRtp: st.releaseRtp ?? 120, percent: st.percent ?? 0 })),
+  stages: DEFAULT_HOLD_STAGES.map((st) => ({ collect: st.collect, release: st.release, collectRtp: st.collectRtp ?? 60, releaseRtp: st.releaseRtp ?? 100, percent: st.percent ?? 0 })),
 };
 const round = (n: number) => Math.round(n * 100) / 100;
 const NO_VENDOR = "none";
@@ -155,8 +155,8 @@ router.put(
         if (st.collectRtp < 0 || st.collectRtp >= 100) {
           return void res.status(400).json({ error: `Segment ${n}: collect RTP must be from 0 to below 100%, or the pool can never grow` });
         }
-        if (st.releaseRtp <= 100 || st.releaseRtp > 300) {
-          return void res.status(400).json({ error: `Segment ${n}: release RTP must be above 100% (up to 300%), or the pool can never come down` });
+        if (st.releaseRtp < 100 || st.releaseRtp > 300) {
+          return void res.status(400).json({ error: `Segment ${n}: release RTP must be from 100% to 300%, or the pool can never come down` });
         }
       }
       // a release bigger than what the segment holds takes the rest from the house hold pool — even
