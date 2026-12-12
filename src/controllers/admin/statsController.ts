@@ -1,3 +1,4 @@
+import { Types } from "mongoose";
 import { Request, Response } from "express";
 import { User } from "../../models/User";
 import { SpinHistory } from "../../models/SpinHistory";
@@ -54,8 +55,15 @@ export async function getStats(req: Request, res: Response): Promise<void> {
         ? await User.countDocuments({ _id: { $in: staff.vendorIds }, deletedAt: null })
         : undefined;
 
+  // a distributor: how many sub-distributors (not deleted) are under it
+  const totalSubDistributors =
+    staff.role === "distributor"
+      ? await User.countDocuments({ role: "sub_distributor", ancestors: new Types.ObjectId(String(staff.userId)), deletedAt: null })
+      : undefined;
+
   res.json({
     totalVendors,
+    totalSubDistributors,
     totalPlayers,
     onlineNow: ownIds ? online.filter((id) => ownIds.has(id)).length : online.length,
     totalBalance: balanceAgg[0]?.totalBalance ?? 0,

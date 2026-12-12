@@ -4,7 +4,7 @@ import { env } from "./config/env";
 import { startSessionSweeper } from "./games/FishGame/sessions";
 import { startJackpotScheduler } from "./services/jackpot";
 import { backfillSpinVendors } from "./services/vendorBackfill";
-import { backfillTransactions, migrateTransactionsPermission } from "./services/transactions";
+import { backfillTransactions, migrateJackpotRecordsPermission, migrateTransactionsPermission } from "./services/transactions";
 
 async function main() {
   await connectDb();
@@ -15,6 +15,8 @@ async function main() {
   // Transactions Report: old Add balance / Redeem rows, and the renamed permission — in the background.
   backfillTransactions().catch((err) => console.error("[transactions backfill] failed", err));
   migrateTransactionsPermission().catch((err) => console.error("[transactions permission] failed", err));
+  // Jackpot Record: existing vendors / distributors get the new view permission — once
+  migrateJackpotRecordsPermission().catch((err) => console.error("[jackpot records permission] failed", err));
   const app = createApp();
   app.listen(env.port, () => {
     console.log(`[server] listening on port ${env.port}`);

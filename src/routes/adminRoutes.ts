@@ -20,6 +20,8 @@ import earningsRoutes from "./admin/earnings";
 import statsRoutes from "./admin/stats";
 import feedRoutes from "./admin/feed";
 import fishGameRoutes from "./admin/fishGame";
+import { listJackpotRecords } from "../controllers/admin/jackpotRecordsController";
+import { adjustAccountBalance, getAccountBalance, getBalanceReport } from "../controllers/admin/staffBalanceController";
 import jackpotRoutes from "./admin/jackpot";
 import lobbyRoutes from "./admin/lobby";
 import rtpConfigRoutes from "./admin/rtpConfig";
@@ -50,8 +52,14 @@ router.put("/profile/avatar", asyncHandler(updateAvatar));
 router.delete("/profile/avatar", asyncHandler(removeAvatar));
 // own password (Profile → Change password) — every Super Admin / Vendor, only its own
 router.put("/profile/password", asyncHandler(changeOwnPassword));
-// a Vendor's own balance (what the admin assigned it to hand out) and its history
+// the caller's own balance (what the account above gave it to hand out) and its history — vendors,
+// distributors and sub-distributors
 router.get("/my-vendor-balance", asyncHandler(getMyVendorBalance));
+// the balance chain (staffBalanceController): admin → distributor → sub-distributor → vendor. Each
+// account gives to / takes back from only the accounts directly under it; the report is its own moves.
+router.get("/accounts/:id/balance", asyncHandler(getAccountBalance));
+router.post("/accounts/:id/balance", asyncHandler(adjustAccountBalance));
+router.get("/balance-report", asyncHandler(getBalanceReport));
 // players: per-action permissions in routes/admin/users.ts
 router.use("/users", usersRoutes);
 // vendors: who may do what is checked per route (routes/admin/vendors.ts)
@@ -68,6 +76,9 @@ router.use("/player-rewards", requireAdminStaff, playerRewardsRoutes);
 // players' withdrawal (redeem) requests — every Vendor decides its own players' (the amount goes to
 // its vendor balance); the Super Admin sees all and decides only for players without a Vendor
 router.use("/withdrawals", withdrawalsRoutes);
+// Jackpot Record: the jackpots won by the caller's own players (who won what) — view only, scoped
+// like the Players page. Its own permission, separate from the Jackpot settings (jackpot.manage).
+router.get("/jackpot-records", requireAccess("jackpot_records.view"), asyncHandler(listJackpotRecords));
 // Game Hold: per game, normal play or collect-up-to-max / pay-back-down-to-min — Super Admin only
 router.use("/game-hold", requireAdminStaff, gameHoldRoutes);
 router.use("/hold-report", requireAdminStaff, holdReportRoutes);

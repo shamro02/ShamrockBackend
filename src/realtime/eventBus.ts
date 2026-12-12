@@ -87,6 +87,20 @@ export function emitVendorEvent(payload: VendorEvent): void {
   eventBus.emit("vendor", payload);
 }
 
+/** A vendor's / distributor's / sub-distributor's balance to give changed — sent live to that account
+ * and to the account directly above it (and the Super Admin), so balances follow everywhere without
+ * a reload (feedController.streamEvents). */
+export interface StaffBalanceEvent {
+  accountId: string;
+  /** The account directly above (null: the admin is above it). */
+  parentId: string | null;
+  balance: number;
+}
+
+export function emitStaffBalanceEvent(payload: StaffBalanceEvent): void {
+  eventBus.emit("staffBalance", payload);
+}
+
 export function emitPresenceEvent(payload: PresenceEvent): void {
   eventBus.emit("presence", payload);
 }

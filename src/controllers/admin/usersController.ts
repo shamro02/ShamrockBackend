@@ -47,17 +47,41 @@ async function generateUniqueUsername(): Promise<string> {
   throw new Error("Could not generate a unique username");
 }
 
+/** Players per page on the Players page (?page=); the most a page may ask for. */
+const PLAYERS_PAGE_SIZE = 10;
+const PLAYERS_PAGE_MAX = 200;
+
 export async function listUsers(req: Request, res: Response): Promise<void> {
   const status = String(req.query.status ?? "active");
+  // active = not deleted (switched-off players too) · enabled = not deleted and not switched off
   const filter =
-    status === "deleted" ? { deletedAt: { $ne: null } } : status === "all" ? {} : { deletedAt: null };
+    status === "deleted"
+      ? { deletedAt: { $ne: null } }
+      : status === "all"
+        ? {}
+        : status === "enabled"
+          ? { deletedAt: null, disabled: { $ne: true } }
+          : { deletedAt: null };
 
   // Admin: every player · distributor / sub-distributor: the players under it · a vendor: its own.
   // Optionally one vendor's (?vendorId=) — only a vendor within the caller's view.
   const vendorFilter = (await byVendorFilter(req.staff!, req.query.vendorId)) ?? {};
-  const users = await User.find({ ...filter, ...playerScope(req.staff!), ...vendorFilter })
-    .sort({ createdAt: -1 })
-    .select("-passwordHash +passwordEncrypted");
+  // ?q= — part of the username (case ignored)
+  const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 64) : "";
+  const search = q ? { username: { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" } } : {};
+  const query = { ...filter, ...playerScope(req.staff!), ...vendorFilter, ...search };
+
+  // ?page= (from 1) — one page of players plus the total; without it, every player (other pages
+  // such as the Jackpot, Player Rewards and Vendor Report lists use that).
+  const paged = req.query.page !== undefined;
+  const pageSize = Math.min(PLAYERS_PAGE_MAX, Math.max(1, Math.floor(Number(req.query.limit)) || PLAYERS_PAGE_SIZE));
+  const total = paged ? await User.countDocuments(query) : 0;
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const page = paged ? Math.min(pages, Math.max(1, Math.floor(Number(req.query.page)) || 1)) : 1;
+
+  let find = User.find(query).sort({ createdAt: -1, _id: -1 }).select("-passwordHash +passwordEncrypted");
+  if (paged) find = find.skip((page - 1) * pageSize).limit(pageSize);
+  const users = await find;
   // The Vendor each player belongs to, by username (for the Players table).
   const vendorIds = [...new Set(users.map((u) => (u.vendorId ? String(u.vendorId) : "")).filter(Boolean))];
   const vendors = await User.find({ _id: { $in: vendorIds }, role: "vendor" }).select("username").lean();
@@ -71,6 +95,7 @@ export async function listUsers(req: Request, res: Response): Promise<void> {
         inGame: inGameOf(String(u._id)),
       }, req.staff)
     ),
+    ...(paged ? { total, page, pageSize, pages } : {}),
   });
 }
 
