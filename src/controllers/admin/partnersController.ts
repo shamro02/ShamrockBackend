@@ -32,7 +32,7 @@ import {
  * while the account still has accounts under it.
  */
 
-const FIELDS = "username role fullName email phone permissions parentId ancestors disabled deletedAt createdAt +passwordEncrypted";
+const FIELDS = "username role fullName email phone permissions vendorBalance parentId ancestors disabled deletedAt createdAt +passwordEncrypted";
 const LABEL: Record<PartnerRole, string> = { distributor: "Distributor", sub_distributor: "Sub-distributor" };
 /** The role an account of this role sits under (null = directly under the Super Admin). */
 const PARENT_ROLE: Record<PartnerRole | "vendor", PartnerRole | null> = {
@@ -49,6 +49,7 @@ type PartnerDoc = {
   email: string | null;
   phone: string | null;
   permissions?: string[];
+  vendorBalance?: number;
   parentId?: Types.ObjectId | null;
   passwordEncrypted?: string | null;
   disabled: boolean;
@@ -67,6 +68,8 @@ function publicPartner(p: PartnerDoc, showPassword: boolean, parentName: string 
     email: p.email,
     phone: p.phone,
     permissions: p.permissions ?? [],
+    // the balance it can give the accounts under it (staffBalanceController)
+    balance: p.vendorBalance ?? 0,
     parentId: p.parentId ? String(p.parentId) : null,
     parentUsername: parentName,
     password: showPassword ? readPassword(p.passwordEncrypted) : null,

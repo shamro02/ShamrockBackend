@@ -23,6 +23,8 @@ export const VENDOR_PERMISSION_KEYS = [
   "earnings.view",
   "transactions.view",
   "live_feed.view",
+  // Jackpot Record: who of its own players won which jackpot (view only — not the Jackpot settings)
+  "jackpot_records.view",
   // Game control — Reward is Super Admin only now: never given to anyone (kept as a key so accounts
   // that still have it stored load without errors)
   "force_outcome.manage",
@@ -51,7 +53,7 @@ const KEYS = new Set<string>(VENDOR_PERMISSION_KEYS);
 
 /**
  * The access every new Vendor starts with (the same as the "jhonsmith" Vendor's): the Overview,
- * managing its own players, and adding / removing their money. The admin can change it in the
+ * managing its own players, adding / removing their money, announcements and the Jackpot Record. The admin can change it in the
  * Dashboard access popup, where these come pre-ticked (frontend admin/vendorPermissions.ts).
  */
 export const DEFAULT_VENDOR_PERMISSIONS: VendorPermission[] = [
@@ -66,6 +68,7 @@ export const DEFAULT_VENDOR_PERMISSIONS: VendorPermission[] = [
   "balance.add",
   "balance.remove",
   "announcements.manage",
+  "jackpot_records.view",
 ];
 
 /** Known keys only, without duplicates, in the list's order — or null if anything is unknown.

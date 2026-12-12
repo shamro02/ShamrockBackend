@@ -1,4 +1,5 @@
 import { USERNAME_TAKEN, isUsernameTaken, retireUsername } from "../../utils/usernames";
+import { balanceHistoryOf } from "./staffBalanceController";
 import { Request, Response } from "express";
 import { Types } from "mongoose";
 import { randomInt } from "crypto";
@@ -7,7 +8,6 @@ import { User } from "../../models/User";
 import { permissionsFor } from "../../config/vendorPermissions";
 import type { Staff } from "../../middleware/requireStaff";
 import { encryptPassword, decryptPassword } from "../../utils/passwordVault";
-import { VendorBalanceEntry } from "../../models/VendorBalanceEntry";
 import { moveVendorBalance, recordVendorBalance } from "../../services/vendorBalance";
 import { startDefaultHold } from "../../services/houseHold";
 
@@ -31,10 +31,12 @@ export type Check<T> = { ok: true; value: T } | { ok: false; error: string };
 
 // Every value is checked for its type first (an object where a string belongs is how query
 // injection gets in), then trimmed and validated.
-export function checkFullName(value: unknown): Check<string> {
+/** The nick name (stored as fullName) of a vendor / distributor / sub-distributor — optional: empty
+ * means none (null). */
+export function checkFullName(value: unknown): Check<string | null> {
   const name = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
-  if (!name) return { ok: false, error: "Full name is required" };
-  if (name.length > 80) return { ok: false, error: "Full name is too long (max 80 characters)" };
+  if (!name) return { ok: true, value: null };
+  if (name.length > 80) return { ok: false, error: "Nick name is too long (max 80 characters)" };
   return { ok: true, value: name };
 }
 
@@ -348,6 +350,11 @@ export async function adjustVendorBalance(req: Request, res: Response): Promise<
   }
   const vendor = await findVendor(req.params.id);
   if (!vendor || vendor.deletedAt) return void notFound(res);
+  // the chain: balance reaches a vendor only from its own sub-distributor (staffBalanceController).
+  // The admin can still take back balance it gave a vendor directly before the chain existed.
+  if (action === "add") {
+    return void res.status(400).json({ error: "Balance goes down the chain: give it to the distributor, who gives it on to the sub-distributor, who gives it to this vendor." });
+  }
 
   const delta = action === "add" ? amount : -amount;
   const moved = await moveVendorBalance(vendor._id, delta);
@@ -376,34 +383,17 @@ export async function adjustVendorBalance(req: Request, res: Response): Promise<
   res.json({ vendorBalance: moved.newBalance });
 }
 
-const HISTORY_LIMIT = 200;
-
-/** The newest moves of a Vendor's balance. */
-async function historyOf(vendorId: Types.ObjectId | string) {
-  const rows = await VendorBalanceEntry.find({ vendorId }).sort({ createdAt: -1 }).limit(HISTORY_LIMIT).lean();
-  return rows.map((r) => ({
-    _id: String(r._id),
-    type: r.type,
-    delta: r.delta,
-    previousBalance: r.previousBalance,
-    newBalance: r.newBalance,
-    playerId: r.playerId ? String(r.playerId) : null,
-    playerUsername: r.playerUsername,
-    createdByUsername: r.createdByUsername,
-    createdAt: r.createdAt,
-  }));
-}
-
 /** GET /api/admin/vendors/:id/balance — a Vendor's balance and its history (admin). */
 export async function getVendorBalance(req: Request, res: Response): Promise<void> {
   const vendor = await findVendor(req.params.id);
   if (!vendor) return void notFound(res);
-  res.json({ vendorBalance: vendor.vendorBalance ?? 0, history: await historyOf(vendor._id) });
+  res.json({ vendorBalance: vendor.vendorBalance ?? 0, history: await balanceHistoryOf(vendor._id) });
 }
 
-/** GET /api/admin/my-vendor-balance — a Vendor's own balance and history (its dashboard). */
+/** GET /api/admin/my-vendor-balance — the caller's own balance and history (a vendor, distributor
+ * or sub-distributor — the admin has none). */
 export async function getMyVendorBalance(req: Request, res: Response): Promise<void> {
-  if (req.staff?.role !== "vendor") return void res.status(403).json({ error: "Only vendors have a vendor balance" });
+  if (!req.staff || req.staff.role === "admin") return void res.status(403).json({ error: "The admin has no balance of its own" });
   const me = await User.findById(req.staff.userId).select("vendorBalance").lean();
-  res.json({ vendorBalance: me?.vendorBalance ?? 0, history: await historyOf(req.staff.userId) });
+  res.json({ vendorBalance: me?.vendorBalance ?? 0, history: await balanceHistoryOf(req.staff.userId) });
 }

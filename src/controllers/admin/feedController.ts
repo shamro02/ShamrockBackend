@@ -228,7 +228,8 @@ export async function streamEvents(req: Request, res: Response): Promise<void> {
 
   if (user.role === "admin") {
     // + "vendor": Vendor account changes (e.g. a new password) — the Super Admin only
-    registerSseClient(req, res, eventBus, ["spin", "balance", "presence", "vendor"]);
+    // + "staffBalance": every account's balance to give (the Super Admin sees them all)
+    registerSseClient(req, res, eventBus, ["spin", "balance", "presence", "vendor", "staffBalance"]);
     return;
   }
 
@@ -244,7 +245,11 @@ export async function streamEvents(req: Request, res: Response): Promise<void> {
   await refresh();
   const timer = setInterval(() => void refresh().catch(() => {}), VENDOR_REFRESH_MS);
   req.on("close", () => clearInterval(timer));
-  registerSseClient(req, res, eventBus, ["spin", "balance", "presence"], (payload) =>
-    own.has(String((payload as { userId?: string })?.userId))
-  );
+  // "staffBalance": only its own balance and those of the accounts directly under it
+  const me = String(claim.userId);
+  registerSseClient(req, res, eventBus, ["spin", "balance", "presence", "staffBalance"], (payload) => {
+    const p = payload as { userId?: string; accountId?: string; parentId?: string | null };
+    if (p?.accountId) return p.accountId === me || p.parentId === me;
+    return own.has(String(p?.userId));
+  });
 }

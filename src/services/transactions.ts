@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import { BalanceAdjustment } from "../models/BalanceAdjustment";
 import { Transaction } from "../models/Transaction";
 import { User } from "../models/User";
@@ -73,4 +74,25 @@ export async function migrateTransactionsPermission(): Promise<void> {
     },
   ]);
   if (res.modifiedCount) console.log(`[transactions] moved ${res.modifiedCount} accounts to the Transactions Report permission`);
+}
+
+/**
+ * Once: every vendor, distributor and sub-distributor that existed before the "Jackpot Record"
+ * permission gets it (new accounts get it ticked by default). Only once — an admin who later takes it
+ * away from someone isn't overruled on the next start. The marker lives in the "migrations"
+ * collection.
+ */
+export async function migrateJackpotRecordsPermission(): Promise<void> {
+  const markers = mongoose.connection.collection<{ _id: string; at: Date }>("migrations");
+  try {
+    await markers.insertOne({ _id: "jackpot-records-permission", at: new Date() });
+  } catch (err) {
+    if ((err as { code?: number })?.code === 11000) return; // already done
+    throw err;
+  }
+  const res = await User.updateMany(
+    { role: { $in: ["vendor", "distributor", "sub_distributor"] }, permissions: { $ne: "jackpot_records.view" } },
+    { $addToSet: { permissions: "jackpot_records.view" } }
+  );
+  console.log(`[jackpot records] gave the Jackpot Record permission to ${res.modifiedCount} accounts`);
 }
