@@ -1,4 +1,4 @@
-import { Router } from "express";
+import express, { Router } from "express";
 import { requireAuth } from "../middleware/requireAuth";
 import { requireStaff, requireAccess, requireAdminStaff, requireVendorAccess } from "../middleware/requireStaff";
 import { listAnnouncements, createAnnouncement, updateAnnouncement, deleteAnnouncement } from "../controllers/announcementsController";
@@ -7,6 +7,7 @@ import { streamEvents, getSseTicket } from "../controllers/admin/feedController"
 import { getProfile, updateProfile, updateAvatar, removeAvatar, changeOwnPassword } from "../controllers/admin/profileController";
 import { getMyVendorBalance } from "../controllers/admin/vendorsController";
 import { getAdminSiteProtection, updateSiteProtection } from "../controllers/siteProtectionController";
+import { getAdminHomeBackground, uploadHomeBackground, removeHomeBackground } from "../controllers/homeBackgroundController";
 import { resetAllData } from "../controllers/admin/dataResetController";
 import usersRoutes from "./admin/users";
 import vendorsRoutes from "./admin/vendors";
@@ -69,6 +70,16 @@ router.use("/", partnersRoutes);
 // the Overview page's "Inspect lock" switch (home page + games) — Super Admin only
 router.get("/site-protection", requireAdminStaff, asyncHandler(getAdminSiteProtection));
 router.put("/site-protection", requireAdminStaff, asyncHandler(updateSiteProtection));
+// Overview → "Home page background": the lobby's background picture — Super Admin only. The upload's
+// body is the WebP file itself (checked in homeBackgroundController: WebP, ≤ 1 MB, ≥ 1280×720).
+router.get("/home-background", requireAdminStaff, asyncHandler(getAdminHomeBackground));
+router.put(
+  "/home-background",
+  requireAdminStaff,
+  express.raw({ type: "image/webp", limit: "2mb" }),
+  asyncHandler(uploadHomeBackground)
+);
+router.delete("/home-background", requireAdminStaff, asyncHandler(removeHomeBackground));
 // Overview → Danger zone: every balance / history back to 0 (accounts kept) — Super Admin only,
 // needs "RESET" + the admin's password again (dataResetController)
 router.post("/reset-data", requireAdminStaff, asyncHandler(resetAllData));

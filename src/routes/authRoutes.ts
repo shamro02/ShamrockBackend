@@ -32,7 +32,7 @@ const captchaRateLimiter = rateLimit({
 router.get("/captcha", captchaRateLimiter, (_req, res) => {
   res.set("Cache-Control", "no-store").json(createCaptcha());
 });
-/** A Vendor's browser saw 5 minutes without activity: log the account out on the server now (its
+/** A Vendor's browser saw 60 minutes without activity: log the account out on the server now (its
  * next login needs the code). Other roles: nothing to do here. */
 router.post(
   "/idle-lock",

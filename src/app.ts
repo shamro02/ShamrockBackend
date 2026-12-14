@@ -9,6 +9,7 @@ import adminRoutes from "./routes/adminRoutes";
 import jackpotRoutes from "./routes/jackpotRoutes";
 import lobbyRoutes from "./routes/lobbyRoutes";
 import { getSiteProtection } from "./controllers/siteProtectionController";
+import { getHomeBackgroundInfo, getHomeBackgroundImage } from "./controllers/homeBackgroundController";
 import { asyncHandler } from "./utils/asyncHandler";
 
 const LAN_ORIGIN_PATTERN =
@@ -65,6 +66,9 @@ export function createApp(): Express {
   app.use("/api/lobby", lobbyRoutes);
   // Public: is "Inspect" locked on the home page and games? (the Super Admin's Overview switch)
   app.get("/api/site-protection", asyncHandler(getSiteProtection));
+  // Public: the home page's background picture uploaded by the Super Admin (version, then the image)
+  app.get("/api/home-background", asyncHandler(getHomeBackgroundInfo));
+  app.get("/api/home-background/image", asyncHandler(getHomeBackgroundImage));
 
   app.use((_req, res) => {
     res.status(404).json({ error: "Not found" });
@@ -78,6 +82,11 @@ export function createApp(): Express {
     // shows `balance`, the real one
     if (err?.name === "InsufficientBalanceError") {
       res.status(400).json({ error: "Insufficient balance", balance: err.balance });
+      return;
+    }
+    // an upload over its route's size limit (e.g. the home page background)
+    if (err?.type === "entity.too.large") {
+      res.status(413).json({ error: "The file is too large" });
       return;
     }
     if (err?.name === "CastError") {
