@@ -48,8 +48,8 @@ export async function playerBlockedGames(userId: string): Promise<string[]> {
   return vendorBlockedGames(await playerVendorId(userId));
 }
 
-/** HexaKeno and Super Keno Balls share one RTP config ("keno"): it's blocked only when both are. */
-const SHARED_CONFIG_GAMES: Record<string, string[]> = { keno: ["hexa-keno", "super-keno-balls"] };
+/** The Keno games share one RTP config ("keno"): it's blocked only when all of them are. */
+const SHARED_CONFIG_GAMES: Record<string, string[]> = { keno: ["hexa-keno", "super-keno-balls", "supernova-keno"] };
 
 export async function isGameBlockedForPlayer(userId: string, gameId: string): Promise<boolean> {
   const blocked = await playerBlockedGames(userId);

@@ -8,6 +8,7 @@ import { VendorRtpConfig } from "../../models/VendorRtpConfig";
 import { FishGameConfig } from "../../models/FishGameConfig";
 import { DEFAULT_RTP_PERCENT } from "../../games/FishGame/config";
 import { invalidateVendorAccessCache } from "../../services/vendorAccess";
+import { isKenoGame, kenoTargetOf, rtpConfigIdOf } from "../../services/kenoRtp";
 
 /**
  * Vendor → Vendor Pools (Super Admin only): each Vendor's own pool — what its players bet and won,
@@ -33,9 +34,6 @@ function rangeStart(range: Range): Date | null {
 }
 
 const round = (n: number) => Math.round(n * 100) / 100;
-
-/** Spin game id → the RTP config it plays on (both Keno games share "keno"). */
-const configIdOf = (gameId: string) => (gameId === "hexa-keno" || gameId === "super-keno-balls" ? "keno" : gameId);
 
 interface Sums {
   wagered: number;
@@ -117,6 +115,14 @@ export async function getVendorPools(req: Request, res: Response): Promise<void>
   const sharedTarget = new Map(shared.map((d) => [d.gameId, targetOf(d)]));
   sharedTarget.set("fish-game", fishShared?.rtpPercent ?? DEFAULT_RTP_PERCENT);
   const ownTarget = new Map(own.map((d) => [`${d.vendorId}|${d.gameId}`, targetOf(d)]));
+  /** The game's target RTP for a Vendor ("" = none) — each Keno game has its own in the config they share. */
+  const targetFor = (key: string, gameId: string, custom: boolean): number | null => {
+    if (isKenoGame(gameId)) {
+      const doc = custom ? own.find((d) => d.gameId === "keno" && String(d.vendorId) === key) : shared.find((d) => d.gameId === "keno");
+      return kenoTargetOf(doc, gameId);
+    }
+    return (custom ? ownTarget.get(`${key}|${gameId}`) : sharedTarget.get(gameId)) ?? null;
+  };
 
   type GameRow = Sums & { gameId: string };
   const games = new Map<string, Map<string, GameRow>>(); // vendor key ("" = none) → game → sums
@@ -156,13 +162,13 @@ export async function getVendorPools(req: Request, res: Response): Promise<void>
       games: rows
         .sort((a, b) => b.wagered - a.wagered)
         .map((g) => {
-          const configId = configIdOf(g.gameId);
+          const configId = rtpConfigIdOf(g.gameId);
           const custom = key ? ownTarget.has(`${key}|${configId}`) : false;
           return {
             gameId: g.gameId,
             ...finish(g),
             custom,
-            targetRtpPercent: (custom ? ownTarget.get(`${key}|${configId}`) : sharedTarget.get(configId)) ?? null,
+            targetRtpPercent: targetFor(key, g.gameId, custom),
           };
         }),
     };

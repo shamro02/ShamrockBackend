@@ -6,7 +6,7 @@ import { User } from "../../models/User";
 import { asyncHandler } from "../../utils/asyncHandler";
 
 /** Every game whose RTP config the admin page stores on the server — ids match each game's
- * /api/games/<id> routes, except "keno", the one config HexaKeno and Super Keno Balls share. */
+ * /api/games/<id> routes, except "keno", the one config the Keno games share. */
 export const SERVER_RTP_CONFIG_GAMES = new Set([
   "buffalo-777",
   "cash-machine",
@@ -24,6 +24,7 @@ export const SERVER_RTP_CONFIG_GAMES = new Set([
   "president-45",
   "crazy-7",
   "gold-bar-7s",
+  "fortune-luck",
   "pancncks-gold",
   "top-dollar",
   "vegas-hits",
