@@ -10,6 +10,7 @@ import { playerVendorId } from "./vendorAccess";
 import { noteRecoverySpin, recoveryLeft, RECOVERY_RTP_PERCENT } from "./playerRecovery";
 import { activeBoost, countBoostSpin, BOOST_LOSS_PERCENT, BOOST_OVERSHOOT_X } from "./rewardBoost";
 import { NON_SLOT_GAMES } from "./jackpot";
+import { isKenoGame, kenoTargetOf, rtpConfigIdOf } from "./kenoRtp";
 
 /**
  * Each Vendor has ONE house hold for all its games (models/VendorGameHold.ts, gameId ALL_GAMES):
@@ -33,9 +34,6 @@ const RTP_CACHE_MS = 60_000;
 const round4 = (n: number) => Math.round(n * 10_000) / 10_000;
 const floorCents = (n: number) => Math.floor(n * 100 + 1e-6) / 100;
 
-/** Spin game id → the RTP config it plays on (both Keno games share "keno"). */
-const configIdOf = (gameId: string) => (gameId === "hexa-keno" || gameId === "super-keno-balls" ? "keno" : gameId);
-
 type ConfigDoc = { config?: unknown; altConfig?: unknown; useAlt?: boolean } | null | undefined;
 function targetOf(doc: ConfigDoc): number | null {
   if (!doc) return null;
@@ -48,8 +46,9 @@ const rtpCache = new Map<string, { value: number; expiresAt: number }>();
 
 /** The RTP % the Vendor's players play this game on (its own settings, else the shared ones). */
 export async function holdRtpPercent(vendorId: Types.ObjectId | null, gameId: string): Promise<number> {
-  const configId = configIdOf(gameId);
-  const key = `${vendorId ?? NO_VENDOR}|${configId}`;
+  const configId = rtpConfigIdOf(gameId);
+  // by game, not config: each Keno game has its own target in the config they share
+  const key = `${vendorId ?? NO_VENDOR}|${gameId}`;
   const hit = rtpCache.get(key);
   if (hit && hit.expiresAt > Date.now()) return hit.value;
   const own = vendorId ? await VendorRtpConfig.findOne({ vendorId, gameId: configId }).lean() : null;
@@ -60,7 +59,7 @@ export async function holdRtpPercent(vendorId: Types.ObjectId | null, gameId: st
     raw = typeof fish?.rtpPercent === "number" ? fish.rtpPercent : DEFAULT_HOLD_RTP_PERCENT;
   } else {
     const doc = own ?? (await ClientRtpConfig.findOne({ gameId: configId }).lean());
-    raw = targetOf(doc) ?? DEFAULT_HOLD_RTP_PERCENT;
+    raw = isKenoGame(gameId) ? kenoTargetOf(doc, gameId) : targetOf(doc) ?? DEFAULT_HOLD_RTP_PERCENT;
   }
   const value = Math.min(Math.max(raw, 0), 100);
   rtpCache.set(key, { value, expiresAt: Date.now() + RTP_CACHE_MS });

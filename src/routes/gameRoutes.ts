@@ -37,6 +37,8 @@ import crazy7Routes from "../games/Crazy7/routes";
 import { crazy7Meta } from "../games/Crazy7/meta";
 import goldBar7sRoutes from "../games/GoldBar7s/routes";
 import { goldBar7sMeta } from "../games/GoldBar7s/meta";
+import fortuneLuckRoutes from "../games/FortuneLuck/routes";
+import { fortuneLuckMeta } from "../games/FortuneLuck/meta";
 import pancncksGoldRoutes from "../games/PancncksGold/routes";
 import { pancncksGoldMeta } from "../games/PancncksGold/meta";
 import rubberDuckRoutes from "../games/RubberDuck/routes";
@@ -49,6 +51,8 @@ import hexaKenoRoutes from "../games/HexaKeno/routes";
 import { hexaKenoMeta } from "../games/HexaKeno/meta";
 import superKenoBallsRoutes from "../games/SuperKenoBalls/routes";
 import { superKenoBallsMeta } from "../games/SuperKenoBalls/meta";
+import superNovaKenoRoutes from "../games/SuperNovaKeno/routes";
+import { superNovaKenoMeta } from "../games/SuperNovaKeno/meta";
 import zeusVsHadesRoutes from "../games/ZeusVsHades/routes";
 import { zeusVsHadesMeta } from "../games/ZeusVsHades/meta";
 import fishGameRoutes from "../games/FishGame/routes";
@@ -72,12 +76,14 @@ const games = [
   { meta: president45Meta, router: president45Routes },
   { meta: crazy7Meta, router: crazy7Routes },
   { meta: goldBar7sMeta, router: goldBar7sRoutes },
+  { meta: fortuneLuckMeta, router: fortuneLuckRoutes },
   { meta: pancncksGoldMeta, router: pancncksGoldRoutes },
   { meta: rubberDuckMeta, router: rubberDuckRoutes },
   { meta: topDollarMeta, router: topDollarRoutes },
   { meta: gemsDeluxeMeta, router: gemsDeluxeRoutes },
   { meta: hexaKenoMeta, router: hexaKenoRoutes },
   { meta: superKenoBallsMeta, router: superKenoBallsRoutes },
+  { meta: superNovaKenoMeta, router: superNovaKenoRoutes },
   { meta: zeusVsHadesMeta, router: zeusVsHadesRoutes },
   { meta: fishGameMeta, router: fishGameRoutes },
 ];

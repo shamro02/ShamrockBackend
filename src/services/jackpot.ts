@@ -141,7 +141,7 @@ export function getCurrentContributionPercent(): number {
 }
 
 /** The jackpot is for the slot games only — Keno and the Fish game are never in the pool. */
-export const NON_SLOT_GAMES = new Set(["hexa-keno", "super-keno-balls", "fish-game"]);
+export const NON_SLOT_GAMES = new Set(["hexa-keno", "super-keno-balls", "supernova-keno", "fish-game"]);
 
 export function isPoolGame(gameId: string): boolean {
   return !!state && !NON_SLOT_GAMES.has(gameId) && state.poolGames.includes(gameId);
