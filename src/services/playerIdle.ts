@@ -1,10 +1,10 @@
 import { Request } from "express";
 import { Types } from "mongoose";
-import { User } from "../models/User";
+import { User, type UserRole } from "../models/User";
 
 /**
- * Every account is logged out after 5 minutes without activity: players (home page and games), the
- * Super Admin and all staff (their dashboards).
+ * Every account is logged out after a while without activity (IDLE_LIMIT_MINUTES): players 15 minutes
+ * (home page and games), the Super Admin, distributors and sub-distributors 30, vendors 60.
  *
  * The browser does the visible part (frontEnd src/auth/IdleLogout.tsx: a 30-second warning, then
  * logout). The server enforces it too, so a login left idle can't keep being used:
@@ -13,14 +13,20 @@ import { User } from "../models/User";
  *     by any action the player sends (a POST/PUT/DELETE such as a spin) — but NOT by the page's
  *     automatic background requests (GETs like balance or announcements polling, and the
  *     in-game heartbeat), which would otherwise keep an idle player logged in forever;
- *   - requireAuth rejects a player whose lastActiveAt is older than IDLE_LIMIT_MS + GRACE_MS with
+ *   - requireAuth rejects a player whose lastActiveAt is older than its role's limit + GRACE_MS with
  *     401 { code: "IDLE_TIMEOUT" }, and the browser logs out.
  * Every role — players, the Super Admin, distributors, sub-distributors and vendors.
  */
 
-export const IDLE_LIMIT_MS = 5 * 60_000;
-/** Vendors are logged out after 60 minutes without activity instead (then the code to log in again). */
-export const VENDOR_IDLE_LIMIT_MS = 60 * 60_000;
+/** Minutes without activity before each role is logged out (vendors then need the code to log in
+ * again). Keep the same as the browser's: frontEnd src/auth/activity.ts. */
+export const IDLE_LIMIT_MINUTES: Record<UserRole, number> = {
+  user: 15,
+  admin: 30,
+  distributor: 30,
+  sub_distributor: 30,
+  vendor: 60,
+};
 /** The signal comes about once a minute, so allow for one late signal before the server says no. */
 export const GRACE_MS = 90_000;
 /** Don't write lastActiveAt more often than this for one player. */
@@ -30,8 +36,8 @@ export const IDLE_TIMEOUT_CODE = "IDLE_TIMEOUT";
 
 /** Is this player past the idle limit? (A player never seen yet — e.g. logged in before this
  * existed — is not; their clock starts now.) */
-export function isIdleExpired(lastActiveAt: Date | null | undefined, now = Date.now(), limitMs = IDLE_LIMIT_MS): boolean {
-  return !!lastActiveAt && now - lastActiveAt.getTime() > limitMs + GRACE_MS;
+export function isIdleExpired(lastActiveAt: Date | null | undefined, role: UserRole, now = Date.now()): boolean {
+  return !!lastActiveAt && now - lastActiveAt.getTime() > IDLE_LIMIT_MINUTES[role] * 60_000 + GRACE_MS;
 }
 
 /** Requests that count as the player doing something: anything that isn't a plain read, except

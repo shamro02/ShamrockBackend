@@ -3,7 +3,7 @@ import { verifyToken } from "../utils/jwt";
 import { User } from "../models/User";
 import { markActive } from "../realtime/presence";
 import { MAINTENANCE_CODE, isMaintenanceOn } from "../controllers/siteProtectionController";
-import { IDLE_TIMEOUT_CODE, VENDOR_IDLE_LIMIT_MS, countsAsActivity, isIdleExpired, settlesPastPlay, touchActivity } from "../services/playerIdle";
+import { IDLE_LIMIT_MINUTES, IDLE_TIMEOUT_CODE, countsAsActivity, isIdleExpired, settlesPastPlay, touchActivity } from "../services/playerIdle";
 
 /** 401 code: this account logged in on another device / browser, which replaced this login. */
 export const SESSION_REPLACED_CODE = "SESSION_REPLACED";
@@ -42,16 +42,16 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     // Vendors: once logged out for inactivity (by the server here, or by their browser through
     // POST /api/auth/idle-lock) the login stays refused until they log in again with the code shown
     // (controllers/authController.ts → login).
-    if (user.role === "vendor" && (user.idleLocked || isIdleExpired(user.lastActiveAt, Date.now(), VENDOR_IDLE_LIMIT_MS))) {
+    if (user.role === "vendor" && (user.idleLocked || isIdleExpired(user.lastActiveAt, user.role))) {
       if (!user.idleLocked) await User.updateOne({ _id: userId }, { $set: { idleLocked: true } });
-      res.status(401).json({ error: "Logged out after 5 minutes of inactivity", code: IDLE_TIMEOUT_CODE });
+      res.status(401).json({ error: `Logged out after ${IDLE_LIMIT_MINUTES[user.role]} minutes of inactivity`, code: IDLE_TIMEOUT_CODE });
       return;
     }
-    // Every account (players, the Super Admin and all staff): logged out after 5 minutes without
-    // activity (services/playerIdle.ts). A report of play that already happened is never refused.
+    // Every account (players, the Super Admin and all staff): logged out after their role's time
+    // without activity (players 15 minutes, the rest 30 — services/playerIdle.ts). A report of play that already happened is never refused.
     // (Vendors: 60 minutes — handled just above)
-    if (user.role !== "vendor" && isIdleExpired(user.lastActiveAt) && !settlesPastPlay(req)) {
-      res.status(401).json({ error: "Logged out after 5 minutes of inactivity", code: IDLE_TIMEOUT_CODE });
+    if (user.role !== "vendor" && isIdleExpired(user.lastActiveAt, user.role) && !settlesPastPlay(req)) {
+      res.status(401).json({ error: `Logged out after ${IDLE_LIMIT_MINUTES[user.role]} minutes of inactivity`, code: IDLE_TIMEOUT_CODE });
       return;
     }
     // first request since this existed: start their clock; an action they sent: record it

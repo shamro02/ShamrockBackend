@@ -106,7 +106,7 @@ export async function login(req: Request, res: Response): Promise<void> {
     }
     await User.updateOne({ _id: user._id }, { $set: { idleLocked: false } });
   }
-  // a fresh login starts a fresh 5-minute idle clock (services/playerIdle.ts) — every role
+  // a fresh login starts a fresh idle clock (services/playerIdle.ts) — every role
   await touchActivity(user._id, null, true);
 
   // One login per account: this login becomes the account's only valid one — any other device or
