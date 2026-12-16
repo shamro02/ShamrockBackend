@@ -56,6 +56,7 @@ export function countsAsActivity(req: Request): boolean {
  * spin the player really played, and its balance change. Starting new play is still refused.
  *   - a slot spin's report: POST /api/games/<id>/spin-log
  *   - the Fish game's hits and the end of a visit: POST /api/games/fish-game/session/<id>/hits|end
+ *   - a server-decided game's bonus offer being taken: POST /api/games/<id>/bonus/take
  *   - a jackpot win being claimed: POST /api/jackpot/claim
  */
 export function settlesPastPlay(req: Request): boolean {
@@ -64,6 +65,7 @@ export function settlesPastPlay(req: Request): boolean {
   return (
     /^\/api\/games\/[^/]+\/spin-log$/.test(path) ||
     /^\/api\/games\/fish-game\/session\/[^/]+\/(hits|end)$/.test(path) ||
+    /^\/api\/games\/[^/]+\/bonus\/take$/.test(path) ||
     path === "/api/jackpot/claim"
   );
 }

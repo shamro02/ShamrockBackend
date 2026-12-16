@@ -8,7 +8,7 @@ import { FishSession } from "../models/FishSession";
 import { FishGameConfig } from "../models/FishGameConfig";
 import { playerVendorId } from "./vendorAccess";
 import { noteRecoverySpin, recoveryLeft, RECOVERY_RTP_PERCENT } from "./playerRecovery";
-import { activeBoost, countBoostSpin, BOOST_LOSS_PERCENT, BOOST_OVERSHOOT_X } from "./rewardBoost";
+import { activeBoost, countBoostSpin, type ActiveBoost, BOOST_LOSS_PERCENT, BOOST_OVERSHOOT_X } from "./rewardBoost";
 import { NON_SLOT_GAMES } from "./jackpot";
 import { isKenoGame, kenoTargetOf, rtpConfigIdOf } from "./kenoRtp";
 
@@ -343,6 +343,22 @@ function releaseLimit(rules: GameHoldRules, c: HoldCycle, pool: number, betAmoun
   return Math.max(0, Math.min(pool, paySpinCap(rules.stages[c.stage].release, betAmount), left));
 }
 
+/** While releasing, the benchmark pool may not go below this: the rest isn't part of the release. */
+function releaseFloor(rules: GameHoldRules, c: HoldCycle): number {
+  return Math.max(0, c.mark - releaseAmount(rules, c));
+}
+
+/** A query: the benchmark pool holds at least `floor` after `take` leaves it. */
+function poolCovers(take: number, floor: number): Record<string, unknown> {
+  const pool = { $subtract: [{ $subtract: ["$wagered", "$won"] }, { $ifNull: ["$vendorShareTaken", 0] }] };
+  return { $expr: { $gte: [pool, take + floor - 1e-6] } };
+}
+
+/** A query: the cycle hasn't moved on since `doc` was read. */
+function samePhase(doc: CycleDoc): Record<string, unknown> {
+  return { phase: doc.phase ?? "collect", holdStage: doc.holdStage ?? null, holdMark: doc.holdMark ?? null };
+}
+
 type CycleDoc = {
   phase?: "collect" | "pay";
   holdStage?: number | null;
@@ -509,6 +525,18 @@ export function holdCommit(info: HoldInfo, betAmount: number, winAmount: number)
 
 /** What the player can win on their next spin of this game, and how the game should play. */
 export async function holdForPlayer(userId: string, gameId: string): Promise<HoldInfo> {
+  return (await playSnapshot(userId, gameId)).info;
+}
+
+/** Everything the server needs to draw and settle a player's next spin (services/gameRounds.ts). */
+export interface PlaySnapshot {
+  info: HoldInfo;
+  vendorId: Types.ObjectId | null;
+  vendorKey: string;
+  boost: ActiveBoost | null;
+}
+
+export async function playSnapshot(userId: string, gameId: string): Promise<PlaySnapshot> {
   const vendorId = await playerVendorId(userId);
   const [doc, rtpPercent, left, boosting] = await Promise.all([
     holdDoc(vendorId),
@@ -530,10 +558,11 @@ export async function holdForPlayer(userId: string, gameId: string): Promise<Hol
         overshootX: BOOST_OVERSHOOT_X,
       }
     : null;
-  if (!rules) return { mode: "normal", payable, rtpPercent, hold: null, recovery, boost };
+  const snapshot = (info: HoldInfo): PlaySnapshot => ({ info, vendorId, vendorKey: doc.vendorKey, boost: boost ? boosting : null });
+  if (!rules) return snapshot({ mode: "normal", payable, rtpPercent, hold: null, recovery, boost });
   // the cycle as the hold stands now (also right after the admin switched the mode on)
   const { cycle, pool, house } = await syncCycle({ vendorKey: doc.vendorKey, gameId: ALL_GAMES }, rules, doc);
-  return {
+  return snapshot({
     mode: "hold",
     payable,
     rtpPercent,
@@ -548,7 +577,94 @@ export async function holdForPlayer(userId: string, gameId: string): Promise<Hol
     },
     recovery,
     boost,
-  };
+  });
+}
+
+/**
+ * Sets a spin's money aside in the hold BEFORE the player sees anything: the bet goes in and `win` (the
+ * most it can pay) comes out, in one step that only happens if the hold covers it right now. False:
+ * it doesn't any more (another player won meanwhile) — nothing moved, draw again on a new snapshot.
+ */
+export async function takeFromHold(snap: PlaySnapshot, gameId: string, userId: string, betAmount: number, win: number): Promise<boolean> {
+  const key = { vendorKey: snap.vendorKey, gameId: ALL_GAMES };
+  const { info, boost } = snap;
+  const h = info.hold;
+  const share = (betAmount * info.rtpPercent) / 100;
+
+  if (boost) {
+    // paid from the house hold pool up to what's left of the reward; the finishing bit over it is normal
+    const net = Math.round(Math.min(win - betAmount, boost.left) * 100) / 100;
+    const { counted, finished } = await countBoostSpin(boost, gameId, net);
+    if (!counted) return false;
+    const doc = await VendorGameHold.findOneAndUpdate(
+      key,
+      { $inc: { wagered: betAmount, won: win, vendorShareTaken: -net, payable: round4(share - win) } },
+      { new: true }
+    ).lean();
+    if (h && doc) await syncCycle(key, h, doc);
+    if (finished && boost.keepAmount !== null) await rewardGetBack(boost.vendorId, boost.amount - boost.keepAmount);
+    return true;
+  }
+
+  let cond: Record<string, unknown> = key;
+  if (win > 0 && h) {
+    const releasing = h.phase === "pay";
+    cond = {
+      ...key,
+      ...poolCovers(win - betAmount, releasing ? releaseFloor(h, h) : 0),
+      ...(releasing ? { phase: h.phase, holdStage: h.stage, holdMark: h.mark } : {}),
+    };
+  } else if (win > 0) {
+    cond = { ...key, payable: { $gte: win - share - 1e-6 } };
+  }
+  const doc = await VendorGameHold.findOneAndUpdate(
+    cond,
+    { $inc: { wagered: betAmount, won: win, payable: round4(share - win) } },
+    { new: true }
+  ).lean();
+  if (!doc) return false;
+  if (h) await syncCycle(key, h, doc);
+  if (info.recovery) await noteRecoverySpin(userId, betAmount, win);
+  return true;
+}
+
+/** Puts money set aside back (the part of a bonus's biggest offer that wasn't won; a spin undone). */
+export async function returnToHold(vendorId: Types.ObjectId | null, win: number, bet = 0, rtpPercent = 0): Promise<void> {
+  if (win === 0 && bet === 0) return;
+  const key = { vendorKey: keyOf(vendorId), gameId: ALL_GAMES };
+  const doc = await VendorGameHold.findOneAndUpdate(
+    key,
+    { $inc: { won: -win, wagered: -bet, payable: round4(win - (bet * rtpPercent) / 100) } },
+    { new: true }
+  ).lean();
+  const rules = holdRulesOf(doc);
+  if (rules && doc) await syncCycle(key, rules, doc);
+}
+
+/** Pays a bonus that started during a reward boost, in full: what's left of the reward comes from the
+ * house hold pool, anything over it from the benchmark pool. */
+export async function payBoostBonus(userId: string, vendorId: Types.ObjectId | null, gameId: string, win: number): Promise<void> {
+  const key = { vendorKey: keyOf(vendorId), gameId: ALL_GAMES };
+  let fromHouse = 0;
+  let done: ActiveBoost | null = null;
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const boost = await activeBoost(userId);
+    if (!boost || boost.left <= 0) break;
+    const net = Math.round(Math.min(win, boost.left) * 100) / 100;
+    const { counted, finished } = await countBoostSpin(boost, gameId, net);
+    if (!counted) continue; // another spin counted at the same moment
+    fromHouse = net;
+    if (finished) done = boost;
+    break;
+  }
+  const doc = await VendorGameHold.findOneAndUpdate(
+    key,
+    { $inc: { won: win, vendorShareTaken: -fromHouse, payable: round4(-win) } },
+    { new: true }
+  ).lean();
+  const rules = holdRulesOf(doc);
+  if (rules && doc) await syncCycle(key, rules, doc);
+  if (done && done.keepAmount !== null) await rewardGetBack(done.vendorId, done.amount - done.keepAmount);
 }
 
 /**
@@ -640,24 +756,25 @@ export async function settleSpinWithHold(
 
   let credited = 0;
   if (winAmount > 0) {
-    // Take the win, capped; retried if another spin took from the hold at the same time.
-    for (let attempt = 0; attempt < 5 && doc; attempt++) {
-      let limit: number;
+    // Take the win, capped. The database itself checks the hold still covers it at that moment, so
+    // other players' wins at the same time don't get in the way while there's enough for all of them
+    // (it used to give up after 5 such clashes and pay 0). Read again only when there isn't.
+    for (let attempt = 0; attempt < 25 && doc; attempt++) {
+      let credit: number;
+      let cond: Record<string, unknown>;
       if (rules) {
         const pool = Math.max(holdPool(doc), 0);
         const cycle = cycleOf(rules, doc);
         // A free spin (bet 0) isn't capped per spin here: its whole round was checked when it was
         // triggered (frontend games/shared/houseHold.ts) — it's only limited by the hold.
-        limit = cycle.phase === "pay" && betAmount > 0 ? releaseLimit(rules, cycle, pool, betAmount) : pool;
+        const releasing = cycle.phase === "pay" && betAmount > 0;
+        credit = Math.min(winAmount, floorCents(releasing ? releaseLimit(rules, cycle, pool, betAmount) : pool));
+        cond = { ...key, ...poolCovers(credit, releasing ? releaseFloor(rules, cycle) : 0), ...(releasing ? samePhase(doc) : {}) };
       } else {
-        limit = Math.max(doc.payable, 0);
+        credit = Math.min(winAmount, floorCents(Math.max(doc.payable, 0)));
+        cond = { ...key, payable: { $gte: credit - 1e-6 } };
       }
-      const credit = Math.min(winAmount, floorCents(limit));
       if (credit <= 0) break;
-      // Game Hold: only if no other win (nor house hold pool move) happened since it was read; normal: while payable covers it.
-      const cond = rules
-        ? { ...key, won: doc.won, vendorShareTaken: typeof doc.vendorShareTaken === "number" ? doc.vendorShareTaken : null }
-        : { ...key, payable: { $gte: credit - 1e-6 } };
       const taken = await VendorGameHold.findOneAndUpdate(cond, { $inc: { payable: -credit, won: credit } }, { new: true }).lean();
       if (taken) {
         credited = credit;

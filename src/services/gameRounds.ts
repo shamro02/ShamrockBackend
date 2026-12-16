@@ -1,0 +1,540 @@
+import { Types } from "mongoose";
+import { GameRound, type IGameRound, type RoundOffer } from "../models/GameRound";
+import { SpinHistory } from "../models/SpinHistory";
+import { User } from "../models/User";
+import { ClientRtpConfig } from "../models/ClientRtpConfig";
+import { VendorRtpConfig } from "../models/VendorRtpConfig";
+import { emitSpinEvent } from "../realtime/eventBus";
+import { betLevelOf, StakeError, type PlayEngine, type Stake } from "../games/shared/playEngine";
+import { drawSpin, notePlayed, type DrawContext } from "../games/shared/holdDraw";
+import { holdRtpPercent, payBoostBonus, playSnapshot, returnToHold, settleSpinWithHold, takeFromHold } from "./houseHold";
+import { rtpConfigIdOf } from "./kenoRtp";
+import { claimReward, creditRewardSpin, hasOpenReward } from "./playerRewards";
+import { InsufficientBalanceError } from "./spinBalance";
+
+/**
+ * Spins whose result the SERVER decides. The order is what keeps the screen and the balance the same:
+ *
+ *   1. draw a result the Vendor's hold can pay,
+ *   2. set that money aside in the hold (in one step — if another player just took it, draw again),
+ *   3. save the round,
+ *   4. move the balance (−bet +win),
+ *   5. only now answer the browser, which shows exactly that.
+ *
+ * So a win is never cut after it was shown. A bonus sets aside its biggest offer when it starts; taking
+ * an offer pays exactly that offer and the rest goes back to the hold. A free-spins round is decided whole
+ * with the spin that starts it and paid with it; the browser only plays it back.
+ *
+ * Every step can safely be repeated: the browser asks again with the same id after a lost answer and
+ * gets the same round, and rounds cut short (server restart) are finished by the sweeper.
+ */
+
+/** How often a draw is tried again when the hold changed under it, before a sure loss is played. */
+const MAX_TAKES = 12;
+/** Finished rounds are kept this long to answer repeats. */
+const KEEP_MS = 60 * 60_000;
+/** A bonus nobody touched for this long is paid as it stands (the offer on screen). */
+const BONUS_IDLE_MS = 30 * 60_000;
+const SWEEP_MS = 60_000;
+const CONFIG_CACHE_MS = 10_000;
+
+export class PlayError extends Error {
+  constructor(
+    public status: number,
+    message: string
+  ) {
+    super(message);
+    this.name = "PlayError";
+  }
+}
+
+const cents = (n: number) => Math.round(n * 100) / 100;
+
+// --- One thing at a time per player ---------------------------------------------------------------
+
+const queues = new Map<string, Promise<unknown>>();
+/** Runs `fn` after the player's earlier requests: double clicks and retries can't overlap. */
+function oneAtATime<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+  const run = (queues.get(userId) ?? Promise.resolve()).then(fn, fn);
+  const tail: Promise<unknown> = run
+    .catch(() => {})
+    .then(() => {
+      if (queues.get(userId) === tail) queues.delete(userId);
+    });
+  queues.set(userId, tail);
+  return run;
+}
+
+// --- The odds the player's Vendor plays -----------------------------------------------------------
+
+/** What each Vendor plays (re-read every CONFIG_CACHE_MS). */
+const configs = new Map<string, { config: unknown; at: number }>();
+/** The odds as played, by game and saved settings: shared by every Vendor with the same settings, as
+ * fitting them can take seconds (Shamrock Spin) and blocks the server meanwhile. */
+const fitted = new Map<string, unknown>();
+const MAX_FITTED = 300;
+
+function fittedConfig(engine: PlayEngine, saved: unknown): unknown {
+  const key = `${engine.gameId}|${JSON.stringify(saved)}`;
+  if (fitted.has(key)) return fitted.get(key);
+  if (fitted.size >= MAX_FITTED) fitted.clear();
+  const config = engine.config(saved);
+  fitted.set(key, config);
+  return config;
+}
+
+async function configFor(engine: PlayEngine, vendorId: Types.ObjectId | null): Promise<unknown> {
+  const key = `${vendorId ?? "none"}|${engine.gameId}`;
+  const hit = configs.get(key);
+  if (hit && Date.now() - hit.at < CONFIG_CACHE_MS) return hit.config;
+  const gameId = rtpConfigIdOf(engine.gameId); // the Kenos share one document
+  const own = vendorId ? await VendorRtpConfig.findOne({ vendorId, gameId }).lean() : null;
+  const doc = own ?? (await ClientRtpConfig.findOne({ gameId }).lean());
+  const saved = (doc?.useAlt && doc.altConfig ? doc.altConfig : doc?.config) ?? null;
+  const config = fittedConfig(engine, saved);
+  configs.set(key, { config, at: Date.now() });
+  return config;
+}
+
+/** Fits the odds most players play (the admin's saved ones, else the defaults) before anyone spins. */
+export async function warmConfigs(engines: PlayEngine[]): Promise<void> {
+  for (const engine of engines) {
+    try {
+      const doc = await ClientRtpConfig.findOne({ gameId: rtpConfigIdOf(engine.gameId) }).lean();
+      fittedConfig(engine, (doc?.useAlt && doc.altConfig ? doc.altConfig : doc?.config) ?? null);
+    } catch (err) {
+      console.error(`[game rounds] couldn't prepare ${engine.gameId}'s odds`, err);
+    }
+    await new Promise((resolve) => setImmediate(resolve)); // lets requests through between games
+  }
+}
+
+// --- Money ----------------------------------------------------------------------------------------
+
+interface Paid {
+  balance: number;
+  username: string;
+}
+
+/** Moves the balance for one payment, once: a payment id already in `recentRounds` changes nothing.
+ * Throws InsufficientBalanceError when the bet isn't covered. */
+async function moveBalance(userId: Types.ObjectId, paymentId: string, bet: number, win: number): Promise<Paid> {
+  const delta = cents(win - bet);
+  const updated = await User.findOneAndUpdate(
+    { _id: userId, recentRounds: { $ne: paymentId }, ...(bet > 0 ? { balance: { $gte: bet - 1e-6 } } : {}) },
+    [
+      {
+        $set: {
+          balance: { $round: [{ $add: ["$balance", delta] }, 2] },
+          recentRounds: { $slice: [{ $concatArrays: [{ $ifNull: ["$recentRounds", []] }, [{ $literal: paymentId }]] }, -20] },
+        },
+      },
+    ],
+    { new: true, projection: { balance: 1, username: 1 } }
+  ).lean();
+  if (updated) return { balance: updated.balance, username: updated.username };
+  const user = await User.findById(userId).select("balance username +recentRounds").lean();
+  if (!user) throw new PlayError(404, "User not found");
+  if (user.recentRounds?.includes(paymentId)) return { balance: user.balance, username: user.username };
+  throw new InsufficientBalanceError(user.balance);
+}
+
+/** One row in the spin history and the Live Feed (a repeat writes nothing: the row's id is fixed). */
+async function record(
+  round: IGameRound,
+  row: Paid & { id: Types.ObjectId; bet: number; win: number; rewardId?: Types.ObjectId; reelSymbols?: string[][]; at?: Date }
+): Promise<void> {
+  let createdAt: Date;
+  try {
+    const doc = await SpinHistory.create({
+      _id: row.id,
+      userId: round.userId,
+      gameId: round.gameId,
+      betAmount: row.bet,
+      winAmount: row.win,
+      rewardId: row.rewardId ?? null,
+      reelSymbols: row.reelSymbols ?? round.reelSymbols,
+      balanceAfter: row.balance,
+      ...(row.at ? { createdAt: row.at } : {}),
+      tier: null,
+      forced: false,
+      forcedOutcomeId: null,
+    });
+    createdAt = doc.createdAt;
+  } catch (err: any) {
+    if (err?.code === 11000) return; // already recorded
+    throw err;
+  }
+  emitSpinEvent({
+    userId: String(round.userId),
+    username: row.username,
+    gameId: round.gameId,
+    bet: row.bet,
+    winAmount: row.win,
+    tier: null,
+    forced: false,
+    balanceAfter: row.balance,
+    createdAt: createdAt.toISOString(),
+    rewardId: row.rewardId ? String(row.rewardId) : null,
+  });
+}
+
+/** How many of a round's free spins are written at once. */
+const ROWS_AT_ONCE = 20;
+
+/** The paid spin and, after it, each free spin of its round — every row with the balance as the player
+ * sees it at that moment (the last one is what was really paid). */
+async function recordSpins(round: IGameRound, paid: Paid): Promise<void> {
+  const rows = round.rows ?? [];
+  let balance = cents(paid.balance - rows.reduce((sum, r) => sum + r.win, 0));
+  const paidWin = cents(round.win - rows.reduce((sum, r) => sum + r.win, 0));
+  const start = Date.now();
+  await record(round, { id: round.historyId, bet: round.bet, win: paidWin, username: paid.username, balance, at: new Date(start) });
+  const writes = rows.map((r, i) => {
+    balance = cents(balance + r.win);
+    const row = { id: r.historyId, bet: 0, win: r.win, username: paid.username, balance, reelSymbols: r.reelSymbols, at: new Date(start + i + 1) };
+    return () => record(round, row);
+  });
+  for (let i = 0; i < writes.length; i += ROWS_AT_ONCE) await Promise.all(writes.slice(i, i + ROWS_AT_ONCE).map((w) => w()));
+}
+
+// --- Finishing a round (also used by the sweeper) ---------------------------------------------------
+
+async function finishSpin(round: IGameRound): Promise<IGameRound> {
+  let paid: Paid;
+  try {
+    paid = await moveBalance(round.userId, round._id, round.bet, round.win);
+  } catch (err) {
+    if (err instanceof InsufficientBalanceError) {
+      // the balance was spent elsewhere at the same moment: the spin never happened
+      if (round.funding === "hold") {
+        const rtp = await holdRtpPercent(round.vendorId, round.gameId);
+        await returnToHold(round.vendorId, cents(round.win + round.reserved), round.bet, rtp);
+      }
+      await GameRound.deleteOne({ _id: round._id });
+    }
+    throw err;
+  }
+  await recordSpins(round, paid);
+  const open = !!round.bonus;
+  const set = {
+    status: open ? ("bonus" as const) : ("done" as const),
+    open,
+    balanceAfter: paid.balance,
+    expireAt: open ? null : new Date(Date.now() + KEEP_MS),
+  };
+  await GameRound.updateOne({ _id: round._id, status: "decided" }, { $set: set });
+  return { ...round, ...set };
+}
+
+/** Pays the offer taken, exactly, and puts the rest of what was set aside back. */
+async function finishBonus(round: IGameRound): Promise<IGameRound> {
+  const win = round.bonusWin!;
+  // marked first: if the server stops in between, the hold is off by this round — never the player
+  const mine = round.holdSettled ? null : await GameRound.updateOne({ _id: round._id, holdSettled: false }, { $set: { holdSettled: true } });
+  if (mine?.modifiedCount === 1) {
+    if (round.funding === "boost") await payBoostBonus(String(round.userId), round.vendorId, round.gameId, win);
+    else await returnToHold(round.vendorId, cents(round.reserved - win));
+  }
+  const paid = await moveBalance(round.userId, `${round._id}:bonus`, 0, win);
+  await record(round, { id: round.bonusHistoryId, bet: 0, win, ...paid });
+  const set = { status: "done" as const, open: false, bonusBalanceAfter: paid.balance, expireAt: new Date(Date.now() + KEEP_MS) };
+  await GameRound.updateOne({ _id: round._id }, { $set: set });
+  return { ...round, ...set };
+}
+
+/** Takes the offer on screen, or the feature picked (already taken: just returns the round). */
+async function takeOffer(round: IGameRound, choice?: number): Promise<IGameRound> {
+  if (round.status === "done") return round;
+  let current = round;
+  if (round.status === "bonus") {
+    const { index, offers } = round.bonus!;
+    const taken = round.bonus!.choice && choice !== undefined ? choice : index;
+    const updated = await GameRound.findOneAndUpdate(
+      { _id: round._id, status: "bonus", "bonus.index": index },
+      { $set: { status: "paying", bonusWin: offers[taken].amount, "bonus.index": taken } },
+      { new: true }
+    ).lean<IGameRound>();
+    current = updated ?? (await GameRound.findById(round._id).lean<IGameRound>())!;
+    if (current.status !== "paying") return takeOffer(current, choice); // changed by another server process
+  }
+  return finishBonus(current);
+}
+
+/** Finishes whatever this player left open in the game. Returns the bonus money paid. */
+async function finishOpen(userId: string, gameId: string): Promise<number> {
+  const open = await GameRound.find({ userId, gameId, open: true }).lean<IGameRound[]>();
+  let paid = 0;
+  for (const r of open) {
+    const round = r.status === "decided" ? await finishSpin(r) : r;
+    if (round.status === "bonus" || round.status === "paying") paid = cents(paid + ((await takeOffer(round)).bonusWin ?? 0));
+  }
+  return paid;
+}
+
+// --- Playing ----------------------------------------------------------------------------------------
+
+function offerView(offers: RoundOffer[], index: number) {
+  return {
+    currentOffer: offers[index].amount,
+    currentOfferX: offers[index].x,
+    offerNumber: index + 1,
+    offerCount: offers.length,
+    isLastOffer: index === offers.length - 1,
+  };
+}
+
+/** The browser's answer for a spin — the same however often it's asked. */
+function spinAnswer(round: IGameRound, rewardPaid = 0) {
+  return {
+    ...round.view,
+    winAmount: round.win,
+    balance: cents((round.balanceAfter ?? 0) + rewardPaid),
+    rewardPaid,
+    ...(round.bonus ? { bonusId: round._id.slice(round._id.indexOf(":") + 1) } : {}),
+    ...(round.bonus && !round.bonus.choice ? offerView(round.bonus.offers, 0) : {}),
+  };
+}
+
+const roundId = (userId: string, spinId: unknown): string => {
+  if (typeof spinId !== "string" || !/^[\w-]{8,64}$/.test(spinId)) throw new PlayError(400, "Invalid spin id");
+  return `${userId}:${spinId}`;
+};
+
+/** Plays one spin. `spinId` is the browser's own id for it: the same id always gets the same spin. */
+export async function playSpin(engine: PlayEngine, userId: string, body: Record<string, unknown>) {
+  const id = roundId(userId, body.spinId);
+  return oneAtATime(userId, async () => {
+    const [known, open] = await Promise.all([
+      GameRound.findById(id).lean<IGameRound>(),
+      GameRound.exists({ userId, gameId: engine.gameId, open: true }),
+    ]);
+    if (known) {
+      if (known.status === "void" || known.gameId !== engine.gameId) throw new PlayError(409, "This spin was cancelled. Please spin again.");
+      return spinAnswer(known.status === "decided" ? await finishSpin(known) : known);
+    }
+    // a bonus left open (page closed): it's paid before anything new is played
+    if (open) await finishOpen(userId, engine.gameId);
+
+    const round = await finishSpin(await decide(engine, userId, id, body));
+    return spinAnswer(round, await payOldReward(round));
+  });
+}
+
+/** What the player asked to play, checked against the game as it is now. */
+async function stakeOf(engine: PlayEngine, config: unknown, userId: string, body: Record<string, unknown>): Promise<Stake> {
+  let stake: Stake;
+  try {
+    if (engine.stake) stake = engine.stake(config, body, userId);
+    else {
+      const bet = betLevelOf(engine.betLevels, body.betAmount);
+      stake = { bet, cost: bet };
+    }
+  } catch (err) {
+    if (err instanceof StakeError) throw new PlayError(err.stale ? 409 : 400, err.message);
+    throw err;
+  }
+  // never charged another price than the one on the player's screen
+  if (typeof body.cost === "number" && Math.abs(body.cost - stake.cost) > 0.005) {
+    throw new PlayError(409, "The price changed. Please reload the game.");
+  }
+  const user = await User.findById(userId).select("balance").lean();
+  if (!user) throw new PlayError(404, "User not found");
+  if (user.balance < stake.cost - 1e-6) throw new InsufficientBalanceError(user.balance);
+  return stake;
+}
+
+/** Draws the result, sets its money aside and saves the round. */
+async function decide(engine: PlayEngine, userId: string, id: string, body: Record<string, unknown>): Promise<IGameRound> {
+  let stake: Stake | null = null;
+  /** What it's for was already used by another round: it can't win anything again. */
+  let used = false;
+  for (let attempt = 0; attempt < MAX_TAKES + 8; attempt++) {
+    const snap = await playSnapshot(userId, engine.gameId);
+    const config = await configFor(engine, snap.vendorId);
+    if (!stake) {
+      stake = await stakeOf(engine, config, userId, body);
+      used = !!stake.once && !!(await GameRound.exists({ once: stake.once }));
+    }
+    const { bet, cost, options } = stake;
+    const ctx: DrawContext = { info: snap.info, bet: cost, gameId: engine.gameId, vendorKey: snap.vendorKey, userId };
+    const loss = () => engine.loss(config, bet, options);
+    const outcome =
+      attempt < MAX_TAKES && !used
+        ? drawSpin(ctx, () => engine.draw(config, bet, options), (o) => engine.maxWin(o), loss, {
+            isBonus: engine.isBonus && ((o) => engine.isBonus!(o)),
+            releaseBonus: engine.releaseBonus?.(config, bet),
+          })
+        : loss();
+    const built = engine.build(outcome, bet, config, options);
+    const offers: RoundOffer[] | undefined = built.choices ?? built.offers;
+    // during a boost a bonus is paid when it's taken (that money doesn't run out), so nothing's kept now
+    const reserved = offers && !snap.boost ? Math.max(...offers.map((o) => o.amount)) : 0;
+    const aside = cents(built.win + reserved);
+    if (!(await takeFromHold(snap, engine.gameId, userId, cost, aside))) continue;
+    notePlayed(ctx, engine.maxWin(outcome));
+
+    const now = new Date();
+    const round: IGameRound = {
+      _id: id,
+      userId: new Types.ObjectId(userId),
+      vendorId: snap.vendorId,
+      gameId: engine.gameId,
+      status: "decided",
+      open: true,
+      bet: cost,
+      win: built.win,
+      rows: (built.rows ?? []).slice(1).map((r) => ({ historyId: new Types.ObjectId(), ...r })),
+      ...(stake.once ? { once: stake.once } : {}),
+      view: built.view,
+      reelSymbols: built.reelSymbols,
+      funding: snap.boost ? "boost" : "hold",
+      reserved,
+      bonus: offers ? { offers, index: 0, choice: !!built.choices } : null,
+      bonusWin: null,
+      holdSettled: false,
+      balanceAfter: null,
+      bonusBalanceAfter: null,
+      historyId: new Types.ObjectId(),
+      bonusHistoryId: new Types.ObjectId(),
+      createdAt: now,
+      updatedAt: now,
+      expireAt: null,
+    };
+    try {
+      await GameRound.create(round);
+      return round;
+    } catch (err: any) {
+      if (!snap.boost) await returnToHold(snap.vendorId, aside, cost, snap.info.rtpPercent);
+      if (err?.code !== 11000) throw err;
+      // the same spin reached another server process first: its result is the one
+      const theirs = await GameRound.findById(id).lean<IGameRound>();
+      if (theirs && theirs.status !== "void") return theirs;
+      throw new PlayError(409, "This spin was cancelled. Please spin again.");
+    }
+  }
+  throw new PlayError(503, "The game is busy. Please spin again.");
+}
+
+/** Players known to have no old reward (new ones are never made), so a spin needn't ask every time. */
+const noOldReward = new Set<string>();
+
+/** Rewards from before boosts (paid as free spins then): the whole rest is paid with the next spin, shown
+ * to the player as its own amount — never hidden inside a reels win. */
+async function payOldReward(round: IGameRound): Promise<number> {
+  const userId = String(round.userId);
+  if (noOldReward.has(userId)) return 0;
+  try {
+    const claimed = (await hasOpenReward(userId)) ? await claimReward(userId, round.gameId) : null;
+    if (!claimed) {
+      if (noOldReward.size > 20_000) noOldReward.clear();
+      noOldReward.add(userId);
+      return 0;
+    }
+    const credited = await creditRewardSpin(userId, claimed.rewardId, claimed.amount);
+    if (!credited || credited.win <= 0) return 0;
+    await settleSpinWithHold(userId, round.gameId, 0, credited.win, true);
+    const paid = await moveBalance(round.userId, `${round._id}:reward`, 0, credited.win);
+    await record(round, { id: new Types.ObjectId(), bet: 0, win: credited.win, rewardId: credited.rewardId, ...paid });
+    return credited.win;
+  } catch (err) {
+    console.error("[game rounds] couldn't pay an old reward", err);
+    return 0;
+  }
+}
+
+/** "Try again": shows the next offer. `from` = the offer number on the player's screen, so a repeated
+ * request never skips one. */
+export async function nextOffer(engine: PlayEngine, userId: string, bonusId: unknown, from: unknown) {
+  const id = roundId(userId, bonusId);
+  return oneAtATime(userId, async () => {
+    const round = await GameRound.findOne({ _id: id, gameId: engine.gameId }).lean<IGameRound>();
+    if (!round?.bonus || round.bonus.choice || round.status !== "bonus") throw new PlayError(409, "This bonus has already been paid.");
+    const { offers, index } = round.bonus;
+    if (from === index) return offerView(offers, index); // a repeat: already moved on
+    if (from !== index + 1) throw new PlayError(409, "This bonus has moved on. Please reload the game.");
+    if (index >= offers.length - 1) throw new PlayError(409, "Already on the last offer");
+    const moved = await GameRound.updateOne({ _id: id, status: "bonus", "bonus.index": index }, { $set: { "bonus.index": index + 1 } });
+    if (moved.modifiedCount !== 1) throw new PlayError(409, "This bonus has already been paid.");
+    return offerView(offers, index + 1);
+  });
+}
+
+/** "Take it": pays the offer on screen — or the feature picked (`choice`), and shows what it plays. */
+export async function takeBonus(engine: PlayEngine, userId: string, bonusId: unknown, choice?: unknown) {
+  const id = roundId(userId, bonusId);
+  return oneAtATime(userId, async () => {
+    const round = await GameRound.findOne({ _id: id, gameId: engine.gameId }).lean<IGameRound>();
+    if (!round?.bonus || round.status === "decided") throw new PlayError(404, "No pending bonus round found");
+    if (round.bonus.choice && round.status === "bonus" && !(Number.isInteger(choice) && round.bonus.offers[choice as number])) {
+      throw new PlayError(400, "Unknown choice");
+    }
+    const done = await takeOffer(round, round.bonus.choice ? (choice as number) : undefined);
+    const { offers, index } = done.bonus!;
+    return { ...(offers[index].view ?? {}), choice: index, winAmount: done.bonusWin ?? 0, balance: done.bonusBalanceAfter ?? 0 };
+  });
+}
+
+/**
+ * The game opened, or comes back after a lost connection. Finishes anything left open and tells the
+ * browser the real balance. `spinId`: a spin it never got an answer for — played: `spin` says what it
+ * won; never arrived: cancelled for good, so it can't be played (and charged) later.
+ */
+export async function recoverPlay(engine: PlayEngine, userId: string, spinId?: unknown) {
+  const id = spinId === undefined || spinId === null ? null : roundId(userId, spinId);
+  return oneAtATime(userId, async () => {
+    const bonusPaid = await finishOpen(userId, engine.gameId);
+    let round = id ? await GameRound.findById(id).lean<IGameRound>() : null;
+    if (id && !round) {
+      try {
+        await GameRound.create({ _id: id, userId, gameId: engine.gameId, status: "void", expireAt: new Date(Date.now() + KEEP_MS) });
+      } catch (err: any) {
+        if (err?.code !== 11000) throw err;
+        round = await GameRound.findById(id).lean<IGameRound>();
+      }
+    }
+    const user = await User.findById(userId).select("balance").lean();
+    return {
+      balance: user?.balance ?? 0,
+      bonusPaid,
+      spin: round && round.status !== "void" ? { bet: round.bet, win: cents(round.win + (round.bonusWin ?? 0)) } : null,
+    };
+  });
+}
+
+// --- Rounds cut short -------------------------------------------------------------------------------
+
+/** Finishes interrupted spins and pays abandoned bonuses. */
+export async function sweepRounds(now = Date.now()): Promise<void> {
+  const stuck = await GameRound.find({ open: true, updatedAt: { $lt: new Date(now - SWEEP_MS) } })
+    .sort({ updatedAt: 1 })
+    .limit(500)
+    .lean<IGameRound[]>();
+  for (const found of stuck) {
+    if (found.status === "bonus" && now - found.updatedAt.getTime() < BONUS_IDLE_MS) continue;
+    try {
+      await oneAtATime(String(found.userId), async () => {
+        const round = await GameRound.findById(found._id).lean<IGameRound>();
+        if (!round?.open) return;
+        if (round.status === "decided") await finishSpin(round);
+        else if (round.status === "paying" || now - round.updatedAt.getTime() >= BONUS_IDLE_MS) await takeOffer(round);
+      });
+    } catch (err) {
+      if (!(err instanceof InsufficientBalanceError)) console.error(`[game rounds] couldn't finish ${found._id}`, err);
+    }
+  }
+}
+
+/** Runs the sweep at startup and then once a minute. */
+export function startRoundSweeper(): void {
+  let running = false;
+  const run = () => {
+    if (running) return;
+    running = true;
+    sweepRounds()
+      .catch((err) => console.error("[game rounds] sweep failed", err))
+      .finally(() => (running = false));
+  };
+  run();
+  setInterval(run, SWEEP_MS).unref();
+}

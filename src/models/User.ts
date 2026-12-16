@@ -15,6 +15,9 @@ export interface IUser extends Document {
   /** AES-256-GCM ciphertext of the current plaintext password — lets admins view it on demand. */
   passwordEncrypted: string | null;
   balance: number;
+  /** The last game rounds already paid into the balance (services/gameRounds.ts), moved together with
+   * it in one update: a repeated payment of one of them changes nothing. */
+  recentRounds?: string[];
   role: UserRole;
   /** Players: the Vendor they belong to (null = none). */
   vendorId: Types.ObjectId | null;
@@ -94,6 +97,7 @@ const userSchema = new Schema<IUser>({
   passwordHash: { type: String, required: true },
   passwordEncrypted: { type: String, default: null, select: false },
   balance: { type: Number, required: true, default: 0 },
+  recentRounds: { type: [String], default: undefined, select: false },
   role: { type: String, enum: USER_ROLES, required: true, default: "user" },
   /** Players: the Vendor they belong to (null = none). */
   vendorId: { type: Schema.Types.ObjectId, ref: "User", default: null },
