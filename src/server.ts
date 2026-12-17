@@ -2,6 +2,8 @@ import { createApp } from "./app";
 import { connectDb } from "./config/db";
 import { env } from "./config/env";
 import { startSessionSweeper } from "./games/FishGame/sessions";
+import { startRoundSweeper, warmConfigs } from "./services/gameRounds";
+import { playEngines } from "./games/shared/playRoutes";
 import { startJackpotScheduler } from "./services/jackpot";
 import { backfillSpinVendors } from "./services/vendorBackfill";
 import { backfillTransactions, migrateJackpotRecordsPermission, migrateTransactionsPermission } from "./services/transactions";
@@ -10,6 +12,7 @@ async function main() {
   await connectDb();
   startSessionSweeper();
   startJackpotScheduler();
+  startRoundSweeper();
   // Old spins get their player's Vendor (Vendor Pools) — in the background, never blocks startup.
   backfillSpinVendors().catch((err) => console.error("[vendor backfill] failed", err));
   // Transactions Report: old Add balance / Redeem rows, and the renamed permission — in the background.
@@ -18,6 +21,8 @@ async function main() {
   // Jackpot Record: existing vendors / distributors get the new view permission — once
   migrateJackpotRecordsPermission().catch((err) => console.error("[jackpot records permission] failed", err));
   const app = createApp();
+  // the games' odds, fitted before the first spin (some take seconds: never while players wait)
+  await warmConfigs(playEngines);
   app.listen(env.port, () => {
     console.log(`[server] listening on port ${env.port}`);
   });
