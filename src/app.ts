@@ -15,6 +15,17 @@ import { asyncHandler } from "./utils/asyncHandler";
 const LAN_ORIGIN_PATTERN =
   /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|192\.168\.\d+\.\d+)(:\d+)?$/;
 
+/** Which pages may call the API (and open the socket — realtime/playerSocket.ts). */
+export function originAllowed(origin: string | undefined): boolean {
+  // No Origin header (curl, server-to-server, mobile webviews) — allow.
+  if (!origin) return true;
+  if (env.corsOrigins.includes(origin)) return true;
+  // In development, also allow any localhost/private-LAN origin so the app can be
+  // opened from a phone on the same network (e.g. http://192.168.x.x:5173) without
+  // hardcoding that IP into CORS_ORIGIN, which changes across networks/DHCP leases.
+  return env.nodeEnv !== "production" && LAN_ORIGIN_PATTERN.test(origin);
+}
+
 export function createApp(): Express {
   const app = express();
   // real visitor IP behind a reverse proxy (rate limits, logs) — see env.trustProxy
@@ -24,15 +35,7 @@ export function createApp(): Express {
   app.use(
     cors({
       origin(origin, callback) {
-        // No Origin header (curl, server-to-server, mobile webviews) — allow.
-        if (!origin) return callback(null, true);
-        if (env.corsOrigins.includes(origin)) return callback(null, true);
-        // In development, also allow any localhost/private-LAN origin so the app can be
-        // opened from a phone on the same network (e.g. http://192.168.x.x:5173) without
-        // hardcoding that IP into CORS_ORIGIN, which changes across networks/DHCP leases.
-        if (env.nodeEnv !== "production" && LAN_ORIGIN_PATTERN.test(origin)) {
-          return callback(null, true);
-        }
+        if (originAllowed(origin)) return callback(null, true);
         callback(new Error("Not allowed by CORS"));
       },
       credentials: true,

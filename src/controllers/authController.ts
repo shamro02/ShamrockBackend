@@ -5,6 +5,7 @@ import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import { IUser, User, UserRole } from "../models/User";
 import { signToken } from "../utils/jwt";
+import { emitSessionEvent } from "../realtime/eventBus";
 import { touchActivity } from "../services/playerIdle";
 import { checkCaptcha } from "../services/captcha";
 import { env } from "../config/env";
@@ -113,6 +114,8 @@ export async function login(req: Request, res: Response): Promise<void> {
   // browser still signed in is logged out on its next request (middleware/requireAuth.ts).
   const sid = randomUUID();
   await User.updateOne({ _id: user._id }, { $set: { sessionId: sid } });
+  // its pages still open elsewhere are logged out now, over their socket (realtime/playerSocket.ts)
+  emitSessionEvent(String(user._id), sid);
   const token = signToken({ userId: String(user._id), sid });
   res.json({ token, user: publicUser(user) });
 }

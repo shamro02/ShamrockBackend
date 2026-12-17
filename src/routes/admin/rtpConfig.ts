@@ -4,6 +4,7 @@ import { ClientRtpConfig } from "../../models/ClientRtpConfig";
 import { VendorRtpConfig } from "../../models/VendorRtpConfig";
 import { User } from "../../models/User";
 import { asyncHandler } from "../../utils/asyncHandler";
+import { rtpConfigChanged } from "../../services/gameRounds";
 
 /** Every game whose RTP config the admin page stores on the server — ids match each game's
  * /api/games/<id> routes, except "keno", the one config the Keno games share. */
@@ -159,6 +160,7 @@ router.put(
       doc.useAlt = useAlt;
       doc.updatedBy = updatedBy;
       await doc.save();
+      rtpConfigChanged(gameId, vendorId);
       res.json({ useAlt: doc.useAlt });
       return;
     }
@@ -175,6 +177,7 @@ router.put(
       { $set: { useAlt, updatedBy } },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     ).lean();
+    rtpConfigChanged(gameId, null);
     res.json({ useAlt: doc?.useAlt ?? useAlt });
   })
 );
@@ -205,6 +208,7 @@ router.put(
       doc.set(field, config);
       doc.updatedBy = updatedBy;
       await doc.save();
+      rtpConfigChanged(gameId, vendorId);
       res.json({ config: doc.get(field), updatedAt: doc.updatedAt });
       return;
     }
@@ -214,6 +218,7 @@ router.put(
       { $set: { gameId, [field]: config, updatedBy } },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     ).lean();
+    rtpConfigChanged(gameId, null);
     res.json({ config: doc?.[field] ?? config, updatedAt: doc?.updatedAt ?? null });
   })
 );
@@ -231,6 +236,7 @@ router.delete(
       return;
     }
     await VendorRtpConfig.deleteOne({ vendorId, gameId });
+    rtpConfigChanged(gameId, vendorId);
     res.json({ ok: true });
   })
 );

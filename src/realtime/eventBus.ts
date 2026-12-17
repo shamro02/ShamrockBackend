@@ -104,3 +104,25 @@ export function emitStaffBalanceEvent(payload: StaffBalanceEvent): void {
 export function emitPresenceEvent(payload: PresenceEvent): void {
   eventBus.emit("presence", payload);
 }
+
+/** The Super Admin changed the site switches (maintenance, inspect lock) — every open page is told
+ * over its socket (realtime/playerSocket.ts). */
+export interface SiteEvent {
+  inspectLock: boolean;
+  maintenance: boolean;
+  maintenanceMessage: string;
+}
+
+export function emitSiteEvent(payload: SiteEvent): void {
+  eventBus.emit("site", payload);
+}
+
+/** A Vendor posted, edited or deleted an announcement — its players' pages re-read theirs. */
+export function emitAnnouncementsEvent(vendorId: string): void {
+  eventBus.emit("announcements", { vendorId });
+}
+
+/** A new login of this account (`sid`) — its other pages are logged out at once. */
+export function emitSessionEvent(userId: string, sid: string): void {
+  eventBus.emit("session", { userId, sid });
+}
