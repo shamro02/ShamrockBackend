@@ -61,6 +61,9 @@ async function syncAdminRole(user: IUser): Promise<IUser> {
 /** Accepts either an email or a username as the login identifier (admin-generated accounts have no email). */
 export async function login(req: Request, res: Response): Promise<void> {
   const { identifier, password } = req.body ?? {};
+  // Which login form this is: "staff" = /dashboard (Super Admin, distributors, sub-distributors,
+  // vendors); anything else = the players' one (home page, Android app).
+  const staffForm = req.body?.portal === "staff";
 
   if (typeof identifier !== "string" || typeof password !== "string") {
     res.status(400).json({ error: "identifier and password are required" });
@@ -87,6 +90,12 @@ export async function login(req: Request, res: Response): Promise<void> {
   }
 
   await syncAdminRole(user);
+  // Each form only lets its own accounts in. The same answer as a wrong password, so neither form
+  // tells what kind of account a username is.
+  if (isStaffRole(user.role) !== staffForm) {
+    res.status(401).json({ error: "Invalid credentials" });
+    return;
+  }
   // Maintenance mode: only the Super Admin and Vendors can log in.
   if (user.role === "user" && (await isMaintenanceOn())) {
     res.status(503).json({ error: "We're doing some maintenance. Please come back soon.", code: MAINTENANCE_CODE });
