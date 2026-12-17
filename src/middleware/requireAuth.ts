@@ -55,7 +55,10 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       return;
     }
     // first request since this existed: start their clock; an action they sent: record it
-    if (!user.lastActiveAt || countsAsActivity(req)) await touchActivity(userId, user.lastActiveAt);
+    // (not waited for: the request needn't wait on it — the next one 30s on writes it again anyway)
+    if (!user.lastActiveAt || countsAsActivity(req)) {
+      touchActivity(userId, user.lastActiveAt).catch((err) => console.error("[auth] couldn't record activity", err));
+    }
     if (user.role === "user") {
       // Maintenance mode (Super Admin → Overview): players can't play or use their account. They stay
       // logged in (GET /api/auth/me still answers) and a report of play that already happened is

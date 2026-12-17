@@ -54,9 +54,16 @@ const cents = (n: number) => Math.round(n * 100) / 100;
 // --- One thing at a time per player ---------------------------------------------------------------
 
 const queues = new Map<string, Promise<unknown>>();
+/** How many of the player's requests have started their turn (startSpinReads: did another one run in
+ * between?). */
+const turns = new Map<string, number>();
 /** Runs `fn` after the player's earlier requests: double clicks and retries can't overlap. */
 function oneAtATime<T>(userId: string, fn: () => Promise<T>): Promise<T> {
-  const run = (queues.get(userId) ?? Promise.resolve()).then(fn, fn);
+  const start = () => {
+    turns.set(userId, (turns.get(userId) ?? 0) + 1);
+    return fn();
+  };
+  const run = (queues.get(userId) ?? Promise.resolve()).then(start, start);
   const tail: Promise<unknown> = run
     .catch(() => {})
     .then(() => {
@@ -348,6 +355,45 @@ const roundId = (userId: string, spinId: unknown): string => {
   return `${userId}:${spinId}`;
 };
 
+/** Everything a spin starts from (a repeat or an open bonus doesn't use the rest). */
+function spinReads(engine: PlayEngine, userId: string, id: string) {
+  return Promise.all([
+    GameRound.findById(id).lean<IGameRound>(),
+    GameRound.exists({ userId, gameId: engine.gameId, open: true }),
+    playSnapshot(userId, engine.gameId),
+    User.findById(userId).select("balance").lean(),
+  ]);
+}
+
+/** A spin's reads, started while the login was still being checked (see startSpinReads). */
+export interface EarlySpinReads {
+  userId: string;
+  spinId: unknown;
+  /** The player's turns started when the reads began: only if none ran since are they still true. */
+  turn: number;
+  reads: ReturnType<typeof spinReads>;
+}
+
+/**
+ * Starts a spin's reads at the same time as the login check (they're only reads: a refused login just
+ * drops them), so the player waits for one trip to the database instead of two. Only when the player has
+ * nothing else going on: reads taken while an earlier request is still changing things wouldn't be true.
+ * `userId` comes from the login token (requireAuth checks it, and playSpin uses these reads only for the
+ * same player).
+ */
+export function startSpinReads(engine: PlayEngine, userId: string, spinId: unknown): EarlySpinReads | null {
+  if (queues.has(userId)) return null;
+  let id: string;
+  try {
+    id = roundId(userId, spinId);
+  } catch {
+    return null;
+  }
+  const reads = spinReads(engine, userId, id);
+  reads.catch(() => {}); // dropped (refused login): its failure doesn't matter
+  return { userId, spinId, turn: turns.get(userId) ?? 0, reads };
+}
+
 /** A spin answered slower than this logs how long each step took (LOG_SPIN_TIMING=1: every spin). */
 const SLOW_SPIN_MS = 300;
 
@@ -382,19 +428,15 @@ function spinTimer(gameId: string) {
  * waits for them). If that's cut short, the round stays "decided" and the sweeper writes them (both steps
  * are safe to repeat), so every record is still kept.
  */
-export function playSpin(engine: PlayEngine, userId: string, body: Record<string, unknown>) {
+export function playSpin(engine: PlayEngine, userId: string, body: Record<string, unknown>, early: EarlySpinReads | null = null) {
   const id = roundId(userId, body.spinId);
   return new Promise<ReturnType<typeof spinAnswer>>((answer, fail) => {
     oneAtATime(userId, async () => {
       const timer = spinTimer(engine.gameId);
-      // everything a spin starts from, read at once (a repeat or an open bonus doesn't use the rest)
-      const [known, open, snap, user] = await Promise.all([
-        GameRound.findById(id).lean<IGameRound>(),
-        GameRound.exists({ userId, gameId: engine.gameId, open: true }),
-        playSnapshot(userId, engine.gameId),
-        User.findById(userId).select("balance").lean(),
-      ]);
-      timer.step("reads");
+      // read during the login check, if nothing else of this player's ran since; else read now
+      const fresh = early && early.userId === userId && early.spinId === body.spinId && turns.get(userId) === early.turn + 1;
+      const [known, open, snap, user] = await (fresh ? early.reads : spinReads(engine, userId, id));
+      timer.step(fresh ? "reads (with the login)" : "reads");
       if (known) {
         if (known.status === "void" || known.gameId !== engine.gameId) throw new PlayError(409, "This spin was cancelled. Please spin again.");
         answer(spinAnswer(known.status === "decided" ? await finishSpin(known) : known));
@@ -408,7 +450,9 @@ export function playSpin(engine: PlayEngine, userId: string, body: Record<string
         timer.step("open bonus paid");
       }
 
-      const round = await decide(engine, userId, id, body, open ? null : { snap, balance: user.balance });
+      // the hold's cycle update waits for after the answer
+      const later: Array<() => Promise<void>> = [];
+      const round = await decide(engine, userId, id, body, open ? null : { snap, balance: user.balance }, later);
       timer.step("drawn, hold set aside, round saved");
       const paid = await payRound(round);
       timer.step("balance moved");
@@ -416,6 +460,14 @@ export function playSpin(engine: PlayEngine, userId: string, body: Record<string
       answer(spinAnswer({ ...round, balanceAfter: paid.balance }, rewardPaid));
       timer.answered();
 
+      for (const task of later) {
+        try {
+          await task();
+        } catch (err) {
+          console.error("[game rounds] couldn't update the hold's cycle (the next spin does)", err);
+        }
+      }
+      timer.step("hold cycle updated");
       try {
         await closeRound(round, paid);
         timer.step("history saved, round closed");
@@ -460,7 +512,9 @@ async function decide(
   userId: string,
   id: string,
   body: Record<string, unknown>,
-  first: { snap: PlaySnapshot; balance: number } | null = null
+  first: { snap: PlaySnapshot; balance: number } | null = null,
+  /** Given: the hold's cycle update is left here for after the answer (takeFromHold). */
+  later?: Array<() => Promise<void>>
 ): Promise<IGameRound> {
   let stake: Stake | null = null;
   /** What it's for was already used by another round: it can't win anything again. */
@@ -487,7 +541,7 @@ async function decide(
     // during a boost a bonus is paid when it's taken (that money doesn't run out), so nothing's kept now
     const reserved = offers && !snap.boost ? Math.max(...offers.map((o) => o.amount)) : 0;
     const aside = cents(built.win + reserved);
-    if (!(await takeFromHold(snap, engine.gameId, userId, cost, aside))) continue;
+    if (!(await takeFromHold(snap, engine.gameId, userId, cost, aside, later))) continue;
     notePlayed(ctx, engine.maxWin(outcome));
 
     const now = new Date();
@@ -521,6 +575,8 @@ async function decide(
       await GameRound.create(round);
       return round;
     } catch (err: any) {
+      // the cycle as the take left it first, then the money back (as it ran before the answer waited)
+      for (const task of later?.splice(0) ?? []) await task();
       if (!snap.boost) await returnToHold(snap.vendorId, aside, cost, snap.info.rtpPercent);
       if (err?.code !== 11000) throw err;
       // the same spin reached another server process first: its result is the one
