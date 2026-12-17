@@ -585,11 +585,31 @@ export async function playSnapshot(userId: string, gameId: string): Promise<Play
  * most it can pay) comes out, in one step that only happens if the hold covers it right now. False:
  * it doesn't any more (another player won meanwhile) — nothing moved, draw again on a new snapshot.
  */
-export async function takeFromHold(snap: PlaySnapshot, gameId: string, userId: string, betAmount: number, win: number): Promise<boolean> {
+export async function takeFromHold(
+  snap: PlaySnapshot,
+  gameId: string,
+  userId: string,
+  betAmount: number,
+  win: number,
+  /** Given: the hold's cycle update is put here, to run after the player has their answer (it reads the
+   * hold anew then; every spin's playSnapshot also brings the cycle up to date, so it's never missed). */
+  later?: Array<() => Promise<void>>
+): Promise<boolean> {
   const key = { vendorKey: snap.vendorKey, gameId: ALL_GAMES };
   const { info, boost } = snap;
   const h = info.hold;
   const share = (betAmount * info.rtpPercent) / 100;
+  const syncNowOrLater = async (doc: CycleDoc) => {
+    if (!h) return;
+    if (!later) {
+      await syncCycle(key, h, doc);
+      return;
+    }
+    later.push(async () => {
+      const fresh = await VendorGameHold.findOne(key).lean();
+      if (fresh) await syncCycle(key, h, fresh);
+    });
+  };
 
   if (boost) {
     // paid from the house hold pool up to what's left of the reward; the finishing bit over it is normal
@@ -601,7 +621,7 @@ export async function takeFromHold(snap: PlaySnapshot, gameId: string, userId: s
       { $inc: { wagered: betAmount, won: win, vendorShareTaken: -net, payable: round4(share - win) } },
       { new: true }
     ).lean();
-    if (h && doc) await syncCycle(key, h, doc);
+    if (doc) await syncNowOrLater(doc);
     if (finished && boost.keepAmount !== null) await rewardGetBack(boost.vendorId, boost.amount - boost.keepAmount);
     return true;
   }
@@ -623,7 +643,7 @@ export async function takeFromHold(snap: PlaySnapshot, gameId: string, userId: s
     { new: true }
   ).lean();
   if (!doc) return false;
-  if (h) await syncCycle(key, h, doc);
+  await syncNowOrLater(doc);
   if (info.recovery) await noteRecoverySpin(userId, betAmount, win);
   return true;
 }
