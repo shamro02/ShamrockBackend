@@ -7,7 +7,7 @@ import { VendorRtpConfig } from "../models/VendorRtpConfig";
 import { emitSpinEvent } from "../realtime/eventBus";
 import { betLevelOf, StakeError, type PlayEngine, type Stake } from "../games/shared/playEngine";
 import { drawSpin, notePlayed, type DrawContext } from "../games/shared/holdDraw";
-import { holdRtpPercent, payBoostBonus, playSnapshot, returnToHold, settleSpinWithHold, takeFromHold } from "./houseHold";
+import { holdRtpPercent, payBoostBonus, playSnapshot, returnToHold, settleSpinWithHold, takeFromHold, type PlaySnapshot } from "./houseHold";
 import { rtpConfigIdOf } from "./kenoRtp";
 import { claimReward, creditRewardSpin, hasOpenReward } from "./playerRewards";
 import { InsufficientBalanceError } from "./spinBalance";
@@ -19,7 +19,8 @@ import { InsufficientBalanceError } from "./spinBalance";
  *   2. set that money aside in the hold (in one step — if another player just took it, draw again),
  *   3. save the round,
  *   4. move the balance (−bet +win),
- *   5. only now answer the browser, which shows exactly that.
+ *   5. only now answer the browser, which shows exactly that,
+ *   6. then write the spin history and close the round (playSpin: the player doesn't wait for these).
  *
  * So a win is never cut after it was shown. A bonus sets aside its biggest offer when it starts; taking
  * an offer pays exactly that offer and the rest goes back to the hold. A free-spins round is decided whole
@@ -236,13 +237,14 @@ async function recordSpins(round: IGameRound, paid: Paid): Promise<void> {
 
 // --- Finishing a round (also used by the sweeper) ---------------------------------------------------
 
-async function finishSpin(round: IGameRound): Promise<IGameRound> {
-  let paid: Paid;
+/** Moves the balance for a decided round (−bet +win). The balance was spent elsewhere at the same
+ * moment: the spin never happened — its money goes back to the hold, the round is removed, and this
+ * throws InsufficientBalanceError. */
+async function payRound(round: IGameRound): Promise<Paid> {
   try {
-    paid = await moveBalance(round.userId, round._id, round.bet, round.win);
+    return await moveBalance(round.userId, round._id, round.bet, round.win);
   } catch (err) {
     if (err instanceof InsufficientBalanceError) {
-      // the balance was spent elsewhere at the same moment: the spin never happened
       if (round.funding === "hold") {
         const rtp = await holdRtpPercent(round.vendorId, round.gameId);
         await returnToHold(round.vendorId, cents(round.win + round.reserved), round.bet, rtp);
@@ -251,6 +253,15 @@ async function finishSpin(round: IGameRound): Promise<IGameRound> {
     }
     throw err;
   }
+}
+
+async function finishSpin(round: IGameRound): Promise<IGameRound> {
+  return closeRound(round, await payRound(round));
+}
+
+/** A paid round's records: its spin history rows, then the round itself marked done (or bonus). Safe to
+ * repeat: every row has a fixed id, and the round only moves on from "decided". */
+async function closeRound(round: IGameRound, paid: Paid): Promise<IGameRound> {
   await recordSpins(round, paid);
   const open = !!round.bonus;
   const set = {
@@ -337,28 +348,87 @@ const roundId = (userId: string, spinId: unknown): string => {
   return `${userId}:${spinId}`;
 };
 
-/** Plays one spin. `spinId` is the browser's own id for it: the same id always gets the same spin. */
-export async function playSpin(engine: PlayEngine, userId: string, body: Record<string, unknown>) {
-  const id = roundId(userId, body.spinId);
-  return oneAtATime(userId, async () => {
-    const [known, open] = await Promise.all([
-      GameRound.findById(id).lean<IGameRound>(),
-      GameRound.exists({ userId, gameId: engine.gameId, open: true }),
-    ]);
-    if (known) {
-      if (known.status === "void" || known.gameId !== engine.gameId) throw new PlayError(409, "This spin was cancelled. Please spin again.");
-      return spinAnswer(known.status === "decided" ? await finishSpin(known) : known);
-    }
-    // a bonus left open (page closed): it's paid before anything new is played
-    if (open) await finishOpen(userId, engine.gameId);
+/** A spin answered slower than this logs how long each step took (LOG_SPIN_TIMING=1: every spin). */
+const SLOW_SPIN_MS = 300;
 
-    const round = await finishSpin(await decide(engine, userId, id, body));
-    return spinAnswer(round, await payOldReward(round));
+/** Times a spin's steps, for the server log (a slow spin: which step took the time). */
+function spinTimer(gameId: string) {
+  const start = Date.now();
+  let last = start;
+  const steps: string[] = [];
+  let answeredAt = 0;
+  return {
+    step(name: string) {
+      const now = Date.now();
+      steps.push(`${name} ${now - last}ms`);
+      last = now;
+    },
+    answered() {
+      answeredAt = Date.now() - start;
+    },
+    log() {
+      if (answeredAt < SLOW_SPIN_MS && process.env.LOG_SPIN_TIMING !== "1") return;
+      console.log(`[spin timing] ${gameId}: answered in ${answeredAt}ms, all saved in ${Date.now() - start}ms (${steps.join(", ")})`);
+    },
+  };
+}
+
+/**
+ * Plays one spin. `spinId` is the browser's own id for it: the same id always gets the same spin.
+ *
+ * The answer goes out as soon as the money is safe — the result drawn, its money set aside in the hold,
+ * the round saved, the balance moved — so the player isn't kept waiting for the records. Its spin history
+ * rows and the round's closing are written right after, still in this player's turn (their next request
+ * waits for them). If that's cut short, the round stays "decided" and the sweeper writes them (both steps
+ * are safe to repeat), so every record is still kept.
+ */
+export function playSpin(engine: PlayEngine, userId: string, body: Record<string, unknown>) {
+  const id = roundId(userId, body.spinId);
+  return new Promise<ReturnType<typeof spinAnswer>>((answer, fail) => {
+    oneAtATime(userId, async () => {
+      const timer = spinTimer(engine.gameId);
+      // everything a spin starts from, read at once (a repeat or an open bonus doesn't use the rest)
+      const [known, open, snap, user] = await Promise.all([
+        GameRound.findById(id).lean<IGameRound>(),
+        GameRound.exists({ userId, gameId: engine.gameId, open: true }),
+        playSnapshot(userId, engine.gameId),
+        User.findById(userId).select("balance").lean(),
+      ]);
+      timer.step("reads");
+      if (known) {
+        if (known.status === "void" || known.gameId !== engine.gameId) throw new PlayError(409, "This spin was cancelled. Please spin again.");
+        answer(spinAnswer(known.status === "decided" ? await finishSpin(known) : known));
+        return;
+      }
+      if (!user) throw new PlayError(404, "User not found");
+      // a bonus left open (page closed): it's paid before anything new is played (the hold and the
+      // balance then changed, so they're read again)
+      if (open) {
+        await finishOpen(userId, engine.gameId);
+        timer.step("open bonus paid");
+      }
+
+      const round = await decide(engine, userId, id, body, open ? null : { snap, balance: user.balance });
+      timer.step("drawn, hold set aside, round saved");
+      const paid = await payRound(round);
+      timer.step("balance moved");
+      const rewardPaid = await payOldReward(round);
+      answer(spinAnswer({ ...round, balanceAfter: paid.balance }, rewardPaid));
+      timer.answered();
+
+      try {
+        await closeRound(round, paid);
+        timer.step("history saved, round closed");
+      } catch (err) {
+        console.error(`[game rounds] couldn't close ${round._id} yet (the sweeper finishes it)`, err);
+      }
+      timer.log();
+    }).catch(fail); // after the answer went out this changes nothing
   });
 }
 
-/** What the player asked to play, checked against the game as it is now. */
-async function stakeOf(engine: PlayEngine, config: unknown, userId: string, body: Record<string, unknown>): Promise<Stake> {
+/** What the player asked to play, checked against the game as it is now. `balance`: already read. */
+async function stakeOf(engine: PlayEngine, config: unknown, userId: string, body: Record<string, unknown>, balance?: number): Promise<Stake> {
   let stake: Stake;
   try {
     if (engine.stake) stake = engine.stake(config, body, userId);
@@ -374,22 +444,32 @@ async function stakeOf(engine: PlayEngine, config: unknown, userId: string, body
   if (typeof body.cost === "number" && Math.abs(body.cost - stake.cost) > 0.005) {
     throw new PlayError(409, "The price changed. Please reload the game.");
   }
-  const user = await User.findById(userId).select("balance").lean();
-  if (!user) throw new PlayError(404, "User not found");
-  if (user.balance < stake.cost - 1e-6) throw new InsufficientBalanceError(user.balance);
+  if (balance === undefined) {
+    const user = await User.findById(userId).select("balance").lean();
+    if (!user) throw new PlayError(404, "User not found");
+    balance = user.balance;
+  }
+  if (balance < stake.cost - 1e-6) throw new InsufficientBalanceError(balance);
   return stake;
 }
 
-/** Draws the result, sets its money aside and saves the round. */
-async function decide(engine: PlayEngine, userId: string, id: string, body: Record<string, unknown>): Promise<IGameRound> {
+/** Draws the result, sets its money aside and saves the round. `first`: the hold and the balance as just
+ * read (the first try uses them; a try again reads the hold anew). */
+async function decide(
+  engine: PlayEngine,
+  userId: string,
+  id: string,
+  body: Record<string, unknown>,
+  first: { snap: PlaySnapshot; balance: number } | null = null
+): Promise<IGameRound> {
   let stake: Stake | null = null;
   /** What it's for was already used by another round: it can't win anything again. */
   let used = false;
   for (let attempt = 0; attempt < MAX_TAKES + 8; attempt++) {
-    const snap = await playSnapshot(userId, engine.gameId);
+    const snap = attempt === 0 && first ? first.snap : await playSnapshot(userId, engine.gameId);
     const config = await configFor(engine, snap.vendorId);
     if (!stake) {
-      stake = await stakeOf(engine, config, userId, body);
+      stake = await stakeOf(engine, config, userId, body, first?.balance);
       used = !!stake.once && !!(await GameRound.exists({ once: stake.once }));
     }
     const { bet, cost, options } = stake;
