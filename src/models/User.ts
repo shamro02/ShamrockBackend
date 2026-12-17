@@ -1,4 +1,5 @@
 import { Schema, model, Document, Types } from "mongoose";
+import { keyOfUserFilter, userBalanceChanges, watchSchema } from "../services/fastSpinWatch";
 
 /**
  * user = player · admin = Super Admin (the dashboard) · the staff tree under the admin:
@@ -157,5 +158,15 @@ userSchema.index({ vendorId: 1 });
 // the staff tree: everything under an account (ancestors) and its direct children (parentId)
 userSchema.index({ ancestors: 1 });
 userSchema.index({ parentId: 1 });
+
+// fast spins keep players' balances in memory: other balance writes drop those copies (services/fastSpinWatch.ts)
+watchSchema(userSchema, {
+  area: "balance",
+  keyOfFilter: keyOfUserFilter,
+  keyOfDoc: (doc) => (doc._id ? String(doc._id) : null),
+  changes: userBalanceChanges,
+  docChanges: (doc) => !doc.isNew && doc.isModified("balance"),
+  users: true,
+});
 
 export const User = model<IUser>("User", userSchema);

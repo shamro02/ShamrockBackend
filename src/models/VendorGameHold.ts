@@ -1,4 +1,5 @@
 import { Schema, model, Document } from "mongoose";
+import { keyOfVendorFilter, watchSchema } from "../services/fastSpinWatch";
 
 /**
  * One Vendor's house hold for ALL its games — gameId "all" (services/houseHold.ts ALL_GAMES). Every
@@ -37,6 +38,8 @@ export interface IVendorGameHold extends Document {
   phaseStartedAt: Date | null;
   phaseWagered: number | null;
   phaseWon: number | null;
+  /** The last fast spins already taken from this hold (services/fastSpins.ts). */
+  recentTakes?: string[];
   /** This Vendor's own Game Hold setting (dashboard → Game Hold, Super Admin), for all its games.
    * null / enabled false = normal play: every game plays its own RTP. */
   setting: {
@@ -71,6 +74,8 @@ const vendorGameHoldSchema = new Schema<IVendorGameHold>(
     phaseStartedAt: { type: Date, default: null },
     phaseWagered: { type: Number, default: null },
     phaseWon: { type: Number, default: null },
+    // the last fast spins whose money was taken (services/fastSpins.ts): saving one again changes nothing
+    recentTakes: { type: [String], default: undefined, select: false },
     setting: {
       type: new Schema(
         {
@@ -106,5 +111,12 @@ const vendorGameHoldSchema = new Schema<IVendorGameHold>(
 );
 
 vendorGameHoldSchema.index({ vendorKey: 1, gameId: 1 }, { unique: true });
+
+// fast spins keep Vendors' holds in memory: other hold writes drop those copies (services/fastSpinWatch.ts)
+watchSchema(vendorGameHoldSchema, {
+  area: "hold",
+  keyOfFilter: keyOfVendorFilter,
+  keyOfDoc: (doc) => (typeof doc.vendorKey === "string" ? doc.vendorKey : null),
+});
 
 export const VendorGameHold = model<IVendorGameHold>("VendorGameHold", vendorGameHoldSchema);

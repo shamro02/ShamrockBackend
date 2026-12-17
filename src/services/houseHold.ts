@@ -648,6 +648,102 @@ export async function takeFromHold(
   return true;
 }
 
+// --- A hold kept in memory (services/fastSpins.ts) ---------------------------------------------------
+
+/** The hold key of a Vendor (its id, or "none"). */
+export const holdKeyOf = (vendorId: Types.ObjectId | null): string => keyOf(vendorId);
+
+/** What a spin plays on, of a Vendor's hold: the memory copy fast spins draw from. */
+export type HoldCopy = CycleDoc & { vendorKey: string; payable: number; setting?: SettingLike };
+
+/** Reads a Vendor's hold for a memory copy (null: it doesn't exist yet — the normal way creates it). */
+export async function readHoldCopy(vendorKey: string): Promise<HoldCopy | null> {
+  return VendorGameHold.findOne({ vendorKey, gameId: ALL_GAMES })
+    .select("vendorKey payable wagered won phase holdStage holdMark vendorShareTaken phaseStartedAt phaseWagered phaseWon setting")
+    .lean<HoldCopy>();
+}
+
+/** In Game Hold mode: the stored cycle is the one the pool is in (nothing for syncCycle to write). */
+function cycleSettled(rules: GameHoldRules, doc: CycleDoc): boolean {
+  const current = cycleOf(rules, doc);
+  const { next } = nextCycle(rules, current, holdPool(doc), houseHoldPool(doc));
+  return next === current && doc.holdMark !== null && doc.holdMark !== undefined && doc.holdStage === current.stage && !!doc.phaseStartedAt;
+}
+
+/** A Game Hold cycle that has to move on (written by syncHoldCycle; until then no fast spin). */
+export function cycleWouldMove(copy: HoldCopy): boolean {
+  const rules = holdRulesOf(copy);
+  return !!rules && !cycleSettled(rules, copy);
+}
+
+/**
+ * playSnapshot, from a memory copy and what's known of the player — for a player with no recovery and
+ * no boost (fast spins only play those). null: the cycle has to move first (that's a write).
+ */
+export function snapshotFromCopy(copy: HoldCopy, vendorId: Types.ObjectId | null, rtpPercent: number): PlaySnapshot | null {
+  const rules = holdRulesOf(copy);
+  const payable = floorCents(Math.max(copy.payable, 0));
+  const base = { vendorId, vendorKey: copy.vendorKey, boost: null };
+  if (!rules) return { ...base, info: { mode: "normal", payable, rtpPercent, hold: null, recovery: null, boost: null } };
+  if (!cycleSettled(rules, copy)) return null;
+  const cycle = cycleOf(rules, copy);
+  const pool = holdPool(copy);
+  return {
+    ...base,
+    info: {
+      mode: "hold",
+      payable,
+      rtpPercent,
+      hold: {
+        ...rules,
+        ...cycle,
+        pool,
+        house: houseHoldPool(copy),
+        targetRtp: holdTargetRtp(rules, cycle, pool),
+        paySpinCapPercent: PAY_SPIN_CAP_PERCENT,
+        paySpinMinBetX: PAY_SPIN_MIN_BET_X,
+      },
+      recovery: null,
+      boost: null,
+    },
+  };
+}
+
+/** takeFromHold on a memory copy, with the very same checks: false = it doesn't cover `win` (nothing
+ * changed); true = the copy now shows the bet in and `win` out. */
+export function takeFromCopy(copy: HoldCopy, snap: PlaySnapshot, betAmount: number, win: number): boolean {
+  const { info } = snap;
+  const h = info.hold;
+  const share = (betAmount * info.rtpPercent) / 100;
+  if (win > 0 && h) {
+    const floor = h.phase === "pay" ? releaseFloor(h, h) : 0;
+    if (holdPool(copy) < win - betAmount + floor - 1e-6) return false;
+  } else if (win > 0 && copy.payable < win - share - 1e-6) {
+    return false;
+  }
+  copy.wagered += betAmount;
+  copy.won += win;
+  copy.payable += round4(share - win);
+  return true;
+}
+
+/** The database side of takeFromCopy, once per spin: saving it again (after a restart) changes nothing. */
+export async function takeFromHoldOnce(vendorKey: string, spinId: string, betAmount: number, win: number, rtpPercent: number): Promise<void> {
+  const share = (betAmount * rtpPercent) / 100;
+  await VendorGameHold.updateOne(
+    { vendorKey, gameId: ALL_GAMES, recentTakes: { $ne: spinId } },
+    { $inc: { wagered: betAmount, won: win, payable: round4(share - win) }, $push: { recentTakes: { $each: [spinId], $slice: -200 } } }
+  );
+}
+
+/** Moves a Vendor's Game Hold cycle on, as every spin's playSnapshot does. */
+export async function syncHoldCycle(vendorKey: string): Promise<void> {
+  const key = { vendorKey, gameId: ALL_GAMES };
+  const doc = await VendorGameHold.findOne(key).lean();
+  const rules = holdRulesOf(doc);
+  if (rules && doc) await syncCycle(key, rules, doc);
+}
+
 /** Puts money set aside back (the part of a bonus's biggest offer that wasn't won; a spin undone). */
 export async function returnToHold(vendorId: Types.ObjectId | null, win: number, bet = 0, rtpPercent = 0): Promise<void> {
   if (win === 0 && bet === 0) return;

@@ -4,7 +4,7 @@ import { attachPlayerSocket } from "./realtime/playerSocket";
 import { connectDb } from "./config/db";
 import { env } from "./config/env";
 import { startSessionSweeper } from "./games/FishGame/sessions";
-import { startRoundSweeper, warmConfigs } from "./services/gameRounds";
+import { startFastSpinSaving, startRoundSweeper, warmConfigs } from "./services/gameRounds";
 import { playEngines } from "./games/shared/playRoutes";
 import { startJackpotScheduler } from "./services/jackpot";
 import { backfillSpinVendors } from "./services/vendorBackfill";
@@ -12,6 +12,8 @@ import { backfillTransactions, migrateJackpotRecordsPermission, migrateTransacti
 
 async function main() {
   await connectDb();
+  // fast spins the server answered but hadn't saved when it stopped: saved before anything else runs
+  await startFastSpinSaving();
   startSessionSweeper();
   startJackpotScheduler();
   startRoundSweeper();

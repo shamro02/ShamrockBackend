@@ -1,4 +1,5 @@
 import { Schema, model, Document, Types } from "mongoose";
+import { keyOfUserIdFilter, watchSchema } from "../services/fastSpinWatch";
 
 /**
  * A player losing back a Player Reward (services/playerRecovery.ts). When a reward with a "keep"
@@ -30,5 +31,12 @@ const playerRecoverySchema = new Schema<IPlayerRecovery>(
   },
   { timestamps: true }
 );
+
+// a reward or recovery changes how a player's spins play: fast spins drop what they kept (services/fastSpinWatch.ts)
+watchSchema(playerRecoverySchema, {
+  area: "extras",
+  keyOfFilter: keyOfUserIdFilter,
+  keyOfDoc: (doc) => (doc.userId ? String(doc.userId) : null),
+});
 
 export const PlayerRecovery = model<IPlayerRecovery>("PlayerRecovery", playerRecoverySchema);

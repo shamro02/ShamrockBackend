@@ -13,8 +13,25 @@ interface SiteSwitches {
 }
 let cached: (SiteSwitches & { at: number }) | null = null;
 
+let rereading = false;
+
 async function readSwitches(): Promise<SiteSwitches> {
   if (cached && Date.now() - cached.at < CACHE_MS) return cached;
+  // a little older: still used while it's read again in the background (players' requests don't wait;
+  // switching maintenance on still reaches them within a request or two)
+  if (cached && Date.now() - cached.at < CACHE_MS * 4) {
+    if (!rereading) {
+      rereading = true;
+      readSwitchesNow()
+        .catch((err) => console.error("[site protection] couldn't read the switches", err))
+        .finally(() => (rereading = false));
+    }
+    return cached;
+  }
+  return readSwitchesNow();
+}
+
+async function readSwitchesNow(): Promise<SiteSwitches> {
   const doc = await SiteProtection.findOne({ key: "site" }).select("inspectLock maintenance maintenanceMessage").lean();
   const value: SiteSwitches = {
     inspectLock: !!doc?.inspectLock,
