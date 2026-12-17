@@ -3,6 +3,7 @@ import { Types } from "mongoose";
 import { Announcement, ANNOUNCEMENT_MESSAGE_MAX, ANNOUNCEMENT_TITLE_MAX } from "../models/Announcement";
 import { AnnouncementRead } from "../models/AnnouncementRead";
 import { User } from "../models/User";
+import { emitAnnouncementsEvent } from "../realtime/eventBus";
 
 /**
  * Announcements: a Vendor's messages to ITS OWN players (home page → megaphone).
@@ -92,6 +93,7 @@ export async function createAnnouncement(req: Request, res: Response): Promise<v
     contentAt: now,
   });
   res.status(201).json({ announcement: { ...publicItem(doc.toObject()), readCount: 0 } });
+  emitAnnouncementsEvent(req.staff!.userId);
 }
 
 /** PUT /api/admin/announcements/:id — Vendor only, its own. Editing makes it unread again. */
@@ -116,6 +118,7 @@ export async function updateAnnouncement(req: Request, res: Response): Promise<v
     return;
   }
   res.json({ announcement: { ...publicItem(doc), readCount: 0 } });
+  emitAnnouncementsEvent(req.staff!.userId);
 }
 
 /** DELETE /api/admin/announcements/:id — Vendor only, its own. Gone from players' popups at once. */
@@ -131,6 +134,7 @@ export async function deleteAnnouncement(req: Request, res: Response): Promise<v
   }
   await AnnouncementRead.deleteMany({ announcementId: doc._id });
   res.json({ ok: true });
+  emitAnnouncementsEvent(req.staff!.userId);
 }
 
 /* --------------------------------- player -------------------------------- */

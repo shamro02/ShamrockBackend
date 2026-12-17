@@ -1,4 +1,6 @@
+import { createServer } from "http";
 import { createApp } from "./app";
+import { attachPlayerSocket } from "./realtime/playerSocket";
 import { connectDb } from "./config/db";
 import { env } from "./config/env";
 import { startSessionSweeper } from "./games/FishGame/sessions";
@@ -23,7 +25,10 @@ async function main() {
   const app = createApp();
   // the games' odds, fitted before the first spin (some take seconds: never while players wait)
   await warmConfigs(playEngines);
-  app.listen(env.port, () => {
+  const server = createServer(app);
+  // one live connection per open page (balance, jackpot, lobby, maintenance…) — spins stay requests
+  attachPlayerSocket(server);
+  server.listen(env.port, () => {
     console.log(`[server] listening on port ${env.port}`);
   });
 }

@@ -72,16 +72,22 @@ const configs = new Map<string, { config: unknown; at: number }>();
 /** The odds as played, by game and saved settings: shared by every Vendor with the same settings, as
  * fitting them can take seconds (Shamrock Spin) and blocks the server meanwhile. */
 const fitted = new Map<string, unknown>();
-const MAX_FITTED = 300;
+const MAX_FITTED = 2000;
+const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
 
 function fittedConfig(engine: PlayEngine, saved: unknown): unknown {
   const key = `${engine.gameId}|${JSON.stringify(saved)}`;
   if (fitted.has(key)) return fitted.get(key);
-  if (fitted.size >= MAX_FITTED) fitted.clear();
+  // full: only the oldest goes, so the odds in play stay ready
+  if (fitted.size >= MAX_FITTED) fitted.delete(fitted.keys().next().value as string);
   const config = engine.config(saved);
   fitted.set(key, config);
   return config;
 }
+
+/** The table a settings document plays (the admin can switch a game to its table 2). */
+const tableOf = (doc: { useAlt?: boolean; altConfig?: unknown; config?: unknown } | null): unknown =>
+  (doc?.useAlt && doc.altConfig ? doc.altConfig : doc?.config) ?? null;
 
 async function configFor(engine: PlayEngine, vendorId: Types.ObjectId | null): Promise<unknown> {
   const key = `${vendorId ?? "none"}|${engine.gameId}`;
@@ -90,23 +96,53 @@ async function configFor(engine: PlayEngine, vendorId: Types.ObjectId | null): P
   const gameId = rtpConfigIdOf(engine.gameId); // the Kenos share one document
   const own = vendorId ? await VendorRtpConfig.findOne({ vendorId, gameId }).lean() : null;
   const doc = own ?? (await ClientRtpConfig.findOne({ gameId }).lean());
-  const saved = (doc?.useAlt && doc.altConfig ? doc.altConfig : doc?.config) ?? null;
-  const config = fittedConfig(engine, saved);
+  const config = fittedConfig(engine, tableOf(doc));
   configs.set(key, { config, at: Date.now() });
   return config;
 }
 
-/** Fits the odds most players play (the admin's saved ones, else the defaults) before anyone spins. */
-export async function warmConfigs(engines: PlayEngine[]): Promise<void> {
-  for (const engine of engines) {
+/** Fits a game's saved tables (admin's and every Vendor's own) ahead of the spins. */
+async function warmGame(engine: PlayEngine, vendors: boolean): Promise<void> {
+  const gameId = rtpConfigIdOf(engine.gameId);
+  const docs = vendors ? await VendorRtpConfig.find({ gameId }).lean() : [await ClientRtpConfig.findOne({ gameId }).lean()];
+  for (const doc of docs) {
     try {
-      const doc = await ClientRtpConfig.findOne({ gameId: rtpConfigIdOf(engine.gameId) }).lean();
-      fittedConfig(engine, (doc?.useAlt && doc.altConfig ? doc.altConfig : doc?.config) ?? null);
+      fittedConfig(engine, tableOf(doc));
     } catch (err) {
       console.error(`[game rounds] couldn't prepare ${engine.gameId}'s odds`, err);
     }
-    await new Promise((resolve) => setImmediate(resolve)); // lets requests through between games
+    await nextTurn(); // lets requests through between tables
   }
+}
+
+let engineList: PlayEngine[] = [];
+
+/** Fits the odds the players play before they spin: the admin's (else the defaults) before the server
+ * opens; then the Vendors' own, with the server already open. Fitting can take seconds (Shamrock Spin),
+ * which a player's first spin would otherwise wait for. */
+export async function warmConfigs(engines: PlayEngine[]): Promise<void> {
+  engineList = engines;
+  for (const engine of engines) await warmGame(engine, false).catch((err) => console.error(`[game rounds] couldn't prepare ${engine.gameId}'s odds`, err));
+  setImmediate(async () => {
+    for (const engine of engines) await warmGame(engine, true).catch((err) => console.error(`[game rounds] couldn't prepare ${engine.gameId}'s Vendor odds`, err));
+  });
+}
+
+/** The admin or a Vendor just saved a game's odds (or switched its table): fits them now, not on a
+ * player's next spin, and lets the spins pick them up at once. `gameId` as the settings store it. */
+export function rtpConfigChanged(gameId: string, vendorId: Types.ObjectId | null): void {
+  for (const key of configs.keys()) if (key.endsWith(`|${gameId}`) || rtpConfigIdOf(key.split("|")[1]) === gameId) configs.delete(key);
+  setImmediate(async () => {
+    try {
+      for (const engine of engineList.filter((e) => rtpConfigIdOf(e.gameId) === gameId)) {
+        const own = vendorId ? await VendorRtpConfig.findOne({ vendorId, gameId }).lean() : null;
+        fittedConfig(engine, tableOf(own ?? (await ClientRtpConfig.findOne({ gameId }).lean())));
+        await nextTurn();
+      }
+    } catch (err) {
+      console.error(`[game rounds] couldn't prepare ${gameId}'s new odds`, err);
+    }
+  });
 }
 
 // --- Money ----------------------------------------------------------------------------------------

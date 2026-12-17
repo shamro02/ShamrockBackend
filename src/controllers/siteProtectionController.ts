@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import { SiteProtection } from "../models/SiteProtection";
+import { emitSiteEvent, type SiteEvent } from "../realtime/eventBus";
 
 /** Reads are frequent (every page load, every player request) — cache the switches briefly. */
 const CACHE_MS = 15_000;
@@ -37,8 +38,13 @@ export const MAINTENANCE_CODE = "MAINTENANCE";
  * site is under maintenance (with its message). Nothing else.
  */
 export async function getSiteProtection(_req: Request, res: Response): Promise<void> {
+  res.json(await publicSiteSwitches());
+}
+
+/** What every visitor may see: the message only while maintenance is on. Also sent over the socket. */
+export async function publicSiteSwitches(): Promise<SiteEvent> {
   const { inspectLock, maintenance, maintenanceMessage } = await readSwitches();
-  res.json({ inspectLock, maintenance, maintenanceMessage: maintenance ? maintenanceMessage : "" });
+  return { inspectLock, maintenance, maintenanceMessage: maintenance ? maintenanceMessage : "" };
 }
 
 const adminView = (doc: { inspectLock?: boolean; maintenance?: boolean; maintenanceMessage?: string; updatedAt?: Date } | null) => ({
@@ -88,4 +94,6 @@ export async function updateSiteProtection(req: Request, res: Response): Promise
   ).lean();
   cached = null; // the new values apply on the next request
   res.json(adminView(doc));
+  // every open page follows at once (players get / leave the maintenance page, the lock switches)
+  emitSiteEvent(await publicSiteSwitches());
 }

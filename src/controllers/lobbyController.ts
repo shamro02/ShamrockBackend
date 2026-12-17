@@ -11,15 +11,23 @@ export interface LobbyGameOverride {
 
 /** Its own bus (not the shared eventBus) because every open home page holds a listener — that
  * can be far more than the shared bus's listener cap. */
-const lobbyBus = new EventEmitter();
+export const lobbyBus = new EventEmitter();
 lobbyBus.setMaxListeners(0);
 
 const SLUG_PATTERN = /^[a-z0-9-]{1,64}$/;
 const VALID_TAGS = new Set<string>(LOBBY_TAGS);
 
-async function listOverrides(): Promise<LobbyGameOverride[]> {
+/** Every open page's socket asks for this when it connects (thousands at once after a deploy):
+ * kept in memory, re-read after every admin change and at most this old otherwise. */
+const OVERRIDES_CACHE_MS = 30_000;
+let overridesCache: { at: number; games: LobbyGameOverride[] } | null = null;
+
+export async function listOverrides(): Promise<LobbyGameOverride[]> {
+  if (overridesCache && Date.now() - overridesCache.at < OVERRIDES_CACHE_MS) return overridesCache.games;
   const docs = await LobbyGame.find().select("slug visible tag").lean();
-  return docs.map((d) => ({ slug: d.slug, visible: d.visible, tag: d.tag ?? null }));
+  const games = docs.map((d) => ({ slug: d.slug, visible: d.visible, tag: d.tag ?? null }));
+  overridesCache = { at: Date.now(), games };
+  return games;
 }
 
 /** Public: the lobby is browsable signed-out, so no auth. */
@@ -57,6 +65,7 @@ export async function updateLobbyGame(req: Request, res: Response): Promise<void
     { upsert: true, new: true }
   );
 
+  overridesCache = null;
   const games = await listOverrides();
   lobbyBus.emit("lobby", { games });
   res.json({ game: { slug: doc.slug, visible: doc.visible, tag: doc.tag ?? null } });
