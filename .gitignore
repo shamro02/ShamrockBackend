@@ -6,3 +6,6 @@ dist/
 # MaxMind GeoLite2 country database (downloaded on the server, not committed)
 data/*.mmdb
 data/*.mmdb.download
+
+# fast spins journal (services/fastSpins.ts): this server's own, never committed
+data/fast-spins.journal

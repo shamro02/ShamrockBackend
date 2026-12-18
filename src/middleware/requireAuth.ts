@@ -1,12 +1,66 @@
 import { Request, Response, NextFunction } from "express";
 import { verifyToken } from "../utils/jwt";
-import { User } from "../models/User";
+import { User, type UserRole } from "../models/User";
 import { markActive } from "../realtime/presence";
 import { MAINTENANCE_CODE, isMaintenanceOn } from "../controllers/siteProtectionController";
+import { onUserWrite } from "../services/fastSpinWatch";
 import { IDLE_LIMIT_MINUTES, IDLE_TIMEOUT_CODE, countsAsActivity, isIdleExpired, settlesPastPlay, touchActivity } from "../services/playerIdle";
 
 /** 401 code: this account logged in on another device / browser, which replaced this login. */
 export const SESSION_REPLACED_CODE = "SESSION_REPLACED";
+
+/** A spin's login check uses the account as read up to this long ago — dropped at once whenever the
+ * account is written (logged in elsewhere, disabled, removed…: services/fastSpinWatch.ts), so a spin
+ * doesn't wait for the database just to check it. */
+const KEEP_MS = 15_000;
+/** Older than KEEP_MS (up to this): still used while it's read again in the background. */
+const STALE_MS = 60_000;
+const LOGIN_FIELDS = "disabled deletedAt role lastActiveAt sessionId idleLocked";
+type LoginUser = { disabled?: boolean; deletedAt?: Date | null; role: UserRole; lastActiveAt?: Date | null; sessionId?: string | null; idleLocked?: boolean };
+const kept = new Map<string, { user: LoginUser; at: number }>();
+/** Moves on with every write to the account: a read that started before it isn't kept. */
+const writes = new Map<string, number>();
+let allWrites = 0;
+onUserWrite((userId) => {
+  if (userId === null) {
+    allWrites++;
+    kept.clear();
+  } else {
+    writes.set(userId, (writes.get(userId) ?? 0) + 1);
+    kept.delete(userId);
+  }
+});
+
+const rereading = new Set<string>();
+
+async function loginUser(userId: string, keep: boolean): Promise<LoginUser | null> {
+  const hit = keep ? kept.get(userId) : undefined;
+  const age = hit ? Date.now() - hit.at : Infinity;
+  if (hit && age < KEEP_MS) return hit.user;
+  if (hit && age < STALE_MS) {
+    if (!rereading.has(userId)) {
+      rereading.add(userId);
+      readLoginUser(userId, true)
+        .catch((err) => console.error("[auth] couldn't read the account again", err))
+        .finally(() => rereading.delete(userId));
+    }
+    return hit.user;
+  }
+  return readLoginUser(userId, keep);
+}
+
+async function readLoginUser(userId: string, keep: boolean): Promise<LoginUser | null> {
+  const before = `${allWrites}/${writes.get(userId) ?? 0}`;
+  const user = await User.findById(userId).select(LOGIN_FIELDS).lean<LoginUser>();
+  if (keep && user && before === `${allWrites}/${writes.get(userId) ?? 0}`) {
+    if (kept.size > 50_000) kept.clear();
+    kept.set(userId, { user, at: Date.now() });
+  }
+  return user;
+}
+
+/** Spins (POST …/play): the requests a player sends most, and waits on. */
+const isSpin = (req: Request) => req.method === "POST" && /\/play$/.test(req.originalUrl.split("?")[0]);
 
 export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   const header = req.headers.authorization;
@@ -28,7 +82,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   }
 
   try {
-    const user = await User.findById(userId).select("disabled deletedAt role lastActiveAt sessionId idleLocked").lean();
+    const user = await loginUser(userId, isSpin(req));
     if (!user || user.disabled || user.deletedAt) {
       res.status(401).json({ error: "Account is no longer active" });
       return;
@@ -57,7 +111,10 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     // first request since this existed: start their clock; an action they sent: record it
     // (not waited for: the request needn't wait on it — the next one 30s on writes it again anyway)
     if (!user.lastActiveAt || countsAsActivity(req)) {
-      touchActivity(userId, user.lastActiveAt).catch((err) => console.error("[auth] couldn't record activity", err));
+      touchActivity(userId, user.lastActiveAt)
+        // that write dropped the kept login (spins): read it again now, not on the next spin
+        .then(() => (isSpin(req) ? loginUser(userId, true) : null))
+        .catch((err) => console.error("[auth] couldn't record activity", err));
     }
     if (user.role === "user") {
       // Maintenance mode (Super Admin → Overview): players can't play or use their account. They stay

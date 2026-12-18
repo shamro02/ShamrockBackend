@@ -10,6 +10,27 @@ import { verifyToken } from "../utils/jwt";
  */
 
 const CACHE_MS = 10_000;
+/** An entry older than CACHE_MS is still used (and read again in the background, so a spin doesn't wait
+ * for it) up to this age; past it the request waits for the read. */
+const STALE_MAX_MS = 5 * 60_000;
+const rereading = new Set<string>();
+
+/** A cached value: fresh, or stale and being read again in the background; undefined = read it now. */
+function cached<T>(map: Map<string, { value: T; expiresAt: number }>, tag: string, key: string, reread: () => Promise<unknown>): T | undefined {
+  const hit = map.get(key);
+  if (!hit) return undefined;
+  const now = Date.now();
+  if (hit.expiresAt > now) return hit.value;
+  if (now - hit.expiresAt > STALE_MAX_MS) return undefined;
+  const id = `${tag}:${key}`;
+  if (!rereading.has(id)) {
+    rereading.add(id);
+    reread()
+      .catch((err) => console.error("[vendor access] couldn't read again", err))
+      .finally(() => rereading.delete(id));
+  }
+  return hit.value;
+}
 
 const vendorOfPlayer = new Map<string, { value: Types.ObjectId | null; expiresAt: number }>();
 const blockedOfVendor = new Map<string, { value: string[]; expiresAt: number }>();
@@ -17,8 +38,13 @@ const blockedOfVendor = new Map<string, { value: string[]; expiresAt: number }>(
 /** The player's Vendor (null = none, or not a player). */
 export async function playerVendorId(userId: Types.ObjectId | string): Promise<Types.ObjectId | null> {
   const key = String(userId);
-  const hit = vendorOfPlayer.get(key);
-  if (hit && hit.expiresAt > Date.now()) return hit.value;
+  const hit = cached(vendorOfPlayer, "player", key, () => readPlayerVendor(key));
+  if (hit !== undefined) return hit;
+  return readPlayerVendor(key);
+}
+
+async function readPlayerVendor(userId: string): Promise<Types.ObjectId | null> {
+  const key = userId;
   const user = await User.findById(userId).select("vendorId role").lean();
   const value = user && user.role === "user" && user.vendorId ? (user.vendorId as Types.ObjectId) : null;
   vendorOfPlayer.set(key, { value, expiresAt: Date.now() + CACHE_MS });
@@ -29,8 +55,13 @@ export async function playerVendorId(userId: Types.ObjectId | string): Promise<T
 export async function vendorBlockedGames(vendorId: Types.ObjectId | string | null): Promise<string[]> {
   if (!vendorId) return [];
   const key = String(vendorId);
-  const hit = blockedOfVendor.get(key);
-  if (hit && hit.expiresAt > Date.now()) return hit.value;
+  const hit = cached(blockedOfVendor, "vendor", key, () => readBlocked(key));
+  if (hit !== undefined) return hit;
+  return readBlocked(key);
+}
+
+async function readBlocked(vendorId: string): Promise<string[]> {
+  const key = vendorId;
   const vendor = await User.findById(vendorId).select("blockedGames").lean();
   const value = vendor?.blockedGames ?? [];
   blockedOfVendor.set(key, { value, expiresAt: Date.now() + CACHE_MS });

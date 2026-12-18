@@ -5,9 +5,40 @@ import { User } from "../models/User";
 import { ClientRtpConfig } from "../models/ClientRtpConfig";
 import { VendorRtpConfig } from "../models/VendorRtpConfig";
 import { emitSpinEvent } from "../realtime/eventBus";
-import { betLevelOf, StakeError, type PlayEngine, type Stake } from "../games/shared/playEngine";
+import { betLevelOf, StakeError, type BuiltSpin, type PlayEngine, type Stake } from "../games/shared/playEngine";
 import { drawSpin, notePlayed, type DrawContext } from "../games/shared/holdDraw";
-import { holdRtpPercent, payBoostBonus, playSnapshot, returnToHold, settleSpinWithHold, takeFromHold, type PlaySnapshot } from "./houseHold";
+import {
+  cycleWouldMove,
+  holdKeyOf,
+  holdRtpPercent,
+  payBoostBonus,
+  playSnapshot,
+  returnToHold,
+  settleSpinWithHold,
+  snapshotFromCopy,
+  takeFromCopy,
+  takeFromHold,
+  takeFromHoldOnce,
+  type PlaySnapshot,
+} from "./houseHold";
+import { asFastSpinWrite } from "./fastSpinWatch";
+import {
+  balanceStamp,
+  extrasStamp,
+  fastSpinCopies,
+  forgetHold,
+  forgetPlayer,
+  keepAnswer,
+  keepPlayer,
+  saveFailedFor,
+  saveFastSpin,
+  startFastSpins,
+  type FastSpinEntry,
+} from "./fastSpins";
+import { playerVendorId } from "./vendorAccess";
+import { recoveryLeft } from "./playerRecovery";
+import { activeBoost } from "./rewardBoost";
+import { NON_SLOT_GAMES } from "./jackpot";
 import { rtpConfigIdOf } from "./kenoRtp";
 import { claimReward, creditRewardSpin, hasOpenReward } from "./playerRewards";
 import { InsufficientBalanceError } from "./spinBalance";
@@ -28,6 +59,9 @@ import { InsufficientBalanceError } from "./spinBalance";
  *
  * Every step can safely be repeated: the browser asks again with the same id after a lost answer and
  * gets the same round, and rounds cut short (server restart) are finished by the sweeper.
+ *
+ * Fast spins (services/fastSpins.ts): after a player's first spin, their next ones do steps 1–4 on copies
+ * kept in memory, write the spin to a journal on disk, answer, and then save every step to the database.
  */
 
 /** How often a draw is tried again when the hold changed under it, before a sure loss is played. */
@@ -97,16 +131,38 @@ function fittedConfig(engine: PlayEngine, saved: unknown): unknown {
 const tableOf = (doc: { useAlt?: boolean; altConfig?: unknown; config?: unknown } | null): unknown =>
   (doc?.useAlt && doc.altConfig ? doc.altConfig : doc?.config) ?? null;
 
-async function configFor(engine: PlayEngine, vendorId: Types.ObjectId | null): Promise<unknown> {
-  const key = `${vendorId ?? "none"}|${engine.gameId}`;
-  const hit = configs.get(key);
-  if (hit && Date.now() - hit.at < CONFIG_CACHE_MS) return hit.config;
+async function readConfig(engine: PlayEngine, vendorId: Types.ObjectId | null, key: string): Promise<unknown> {
   const gameId = rtpConfigIdOf(engine.gameId); // the Kenos share one document
   const own = vendorId ? await VendorRtpConfig.findOne({ vendorId, gameId }).lean() : null;
   const doc = own ?? (await ClientRtpConfig.findOne({ gameId }).lean());
   const config = fittedConfig(engine, tableOf(doc));
   configs.set(key, { config, at: Date.now() });
   return config;
+}
+
+const refreshing = new Set<string>();
+
+async function configFor(engine: PlayEngine, vendorId: Types.ObjectId | null): Promise<unknown> {
+  const key = `${vendorId ?? "none"}|${engine.gameId}`;
+  const hit = configs.get(key);
+  if (hit && Date.now() - hit.at < CONFIG_CACHE_MS) return hit.config;
+  return readConfig(engine, vendorId, key);
+}
+
+/** The odds as kept (a fast spin doesn't wait for the database): undefined when none are kept. One
+ * kept longer than CONFIG_CACHE_MS is still played while it's read again (a change the admin saves
+ * drops it at once: rtpConfigChanged). */
+function keptConfig(engine: PlayEngine, vendorId: Types.ObjectId | null): unknown {
+  const key = `${vendorId ?? "none"}|${engine.gameId}`;
+  const hit = configs.get(key);
+  if (!hit) return undefined;
+  if (Date.now() - hit.at >= CONFIG_CACHE_MS && !refreshing.has(key)) {
+    refreshing.add(key);
+    readConfig(engine, vendorId, key)
+      .catch((err) => console.error(`[game rounds] couldn't read ${engine.gameId}'s odds again`, err))
+      .finally(() => refreshing.delete(key));
+  }
+  return hit.config;
 }
 
 /** Fits a game's saved tables (admin's and every Vendor's own) ahead of the spins. */
@@ -247,9 +303,11 @@ async function recordSpins(round: IGameRound, paid: Paid): Promise<void> {
 /** Moves the balance for a decided round (−bet +win). The balance was spent elsewhere at the same
  * moment: the spin never happened — its money goes back to the hold, the round is removed, and this
  * throws InsufficientBalanceError. */
-async function payRound(round: IGameRound): Promise<Paid> {
+async function payRound(round: IGameRound, ownWrite = false): Promise<Paid> {
   try {
-    return await moveBalance(round.userId, round._id, round.bet, round.win);
+    const move = () => moveBalance(round.userId, round._id, round.bet, round.win);
+    // ownWrite: playSpin keeps this balance for fast spins (its stamp, taken before, checks nothing else wrote)
+    return await (ownWrite ? asFastSpinWrite(move) : move());
   } catch (err) {
     if (err instanceof InsufficientBalanceError) {
       if (round.funding === "hold") {
@@ -382,7 +440,7 @@ export interface EarlySpinReads {
  * same player).
  */
 export function startSpinReads(engine: PlayEngine, userId: string, spinId: unknown): EarlySpinReads | null {
-  if (queues.has(userId)) return null;
+  if (queues.has(userId) || fastSpinCopies(userId, engine.gameId)) return null;
   let id: string;
   try {
     id = roundId(userId, spinId);
@@ -433,6 +491,20 @@ export function playSpin(engine: PlayEngine, userId: string, body: Record<string
   return new Promise<ReturnType<typeof spinAnswer>>((answer, fail) => {
     oneAtATime(userId, async () => {
       const timer = spinTimer(engine.gameId);
+      // from memory, if this player's spins can be fast ones (services/fastSpins.ts)
+      const fast = fastSpin(engine, userId, id, body);
+      if (fast) {
+        answer(fast.answer);
+        timer.answered();
+        timer.step("fast: answered from memory");
+        await fast.saving;
+        timer.step("saved");
+        timer.log();
+        return;
+      }
+      // the normal way: nothing kept for this player is used (keepPlayer below keeps it anew)
+      forgetPlayer(userId);
+      if (!(await saveFailedFor(userId))) throw new PlayError(503, "The game is busy. Please spin again.");
       // read during the login check, if nothing else of this player's ran since; else read now
       const fresh = early && early.userId === userId && early.spinId === body.spinId && turns.get(userId) === early.turn + 1;
       const [known, open, snap, user] = await (fresh ? early.reads : spinReads(engine, userId, id));
@@ -454,7 +526,9 @@ export function playSpin(engine: PlayEngine, userId: string, body: Record<string
       const later: Array<() => Promise<void>> = [];
       const round = await decide(engine, userId, id, body, open ? null : { snap, balance: user.balance }, later);
       timer.step("drawn, hold set aside, round saved");
-      const paid = await payRound(round);
+      // taken before the balance moves: if anything else writes it meanwhile, it's not kept (keepPlayer)
+      const paidStamp = balanceStamp(userId);
+      const paid = await payRound(round, true);
       timer.step("balance moved");
       const rewardPaid = await payOldReward(round);
       answer(spinAnswer({ ...round, balanceAfter: paid.balance }, rewardPaid));
@@ -474,13 +548,145 @@ export function playSpin(engine: PlayEngine, userId: string, body: Record<string
       } catch (err) {
         console.error(`[game rounds] couldn't close ${round._id} yet (the sweeper finishes it)`, err);
       }
+      // the next spins can be fast ones (not after a bonus: it's still open)
+      if (!round.bonus) {
+        try {
+          await keepForFastSpins(engine, userId, { value: cents(paid.balance + rewardPaid), stamp: paidStamp });
+          timer.step("kept for fast spins");
+        } catch (err) {
+          console.error("[game rounds] couldn't keep this player for fast spins", err);
+        }
+      }
       timer.log();
     }).catch(fail); // after the answer went out this changes nothing
   });
 }
 
+// --- Fast spins (services/fastSpins.ts) ----------------------------------------------------------------
+
+/** After a spin played the normal way: keeps what this player's next spins of the game start from. */
+async function keepForFastSpins(engine: PlayEngine, userId: string, balance: { value: number; stamp: string | null }): Promise<void> {
+  if (!noOldReward.has(userId)) return;
+  const stamp = extrasStamp(userId);
+  const vendorId = await playerVendorId(userId);
+  const [rtpPercent, left, boost] = await Promise.all([
+    holdRtpPercent(vendorId, engine.gameId),
+    recoveryLeft(userId),
+    NON_SLOT_GAMES.has(engine.gameId) ? Promise.resolve(null) : activeBoost(userId),
+  ]);
+  // a recovery or a boost steers each spin from the database: those players' spins stay the normal way
+  if (left > 0 || (boost && boost.left > 0)) return;
+  await keepPlayer(userId, engine.gameId, balance, { vendorId, vendorKey: holdKeyOf(vendorId), rtpPercent, stamp });
+}
+
+/**
+ * A spin decided from memory, the same way decide() does it (same draw, same hold checks, same round),
+ * then answered at once and saved right after. null: this spin goes the normal way.
+ */
+function fastSpin(engine: PlayEngine, userId: string, id: string, body: Record<string, unknown>) {
+  const copies = fastSpinCopies(userId, engine.gameId);
+  if (!copies) return null;
+  const { player, game, hold } = copies;
+  const repeat = player.answers.get(id);
+  if (repeat) return { answer: repeat as ReturnType<typeof spinAnswer>, saving: Promise.resolve() };
+  if (!noOldReward.has(userId)) return null;
+  const config = keptConfig(engine, game.vendorId);
+  if (config === undefined) return null;
+  const stake = stakeFor(engine, config, userId, body);
+  // not enough balance: the normal way says so, with the balance as saved
+  if (stake.once || player.balance < stake.cost - 1e-6) return null;
+  const snap = snapshotFromCopy(hold, game.vendorId, game.rtpPercent);
+  if (!snap) return null;
+
+  const { bet, cost, options } = stake;
+  const ctx: DrawContext = { info: snap.info, bet: cost, gameId: engine.gameId, vendorKey: snap.vendorKey, userId };
+  const loss = () => engine.loss(config, bet, options);
+  for (let attempt = 0; attempt <= MAX_TAKES; attempt++) {
+    const outcome =
+      attempt < MAX_TAKES
+        ? drawSpin(ctx, () => engine.draw(config, bet, options), (o) => engine.maxWin(o), loss, {
+            isBonus: engine.isBonus && ((o) => engine.isBonus!(o)),
+            releaseBonus: engine.releaseBonus?.(config, bet),
+          })
+        : loss();
+    const built = engine.build(outcome, bet, config, options);
+    const offers: RoundOffer[] | undefined = built.choices ?? built.offers;
+    const reserved = offers ? Math.max(...offers.map((o) => o.amount)) : 0;
+    const aside = cents(built.win + reserved);
+    if (!takeFromCopy(hold, snap, cost, aside)) continue;
+    notePlayed(ctx, engine.maxWin(outcome));
+
+    const round = newRound(engine, userId, id, snap, stake, built, offers, reserved);
+    player.balance = cents(player.balance - cost + built.win);
+    const answer = spinAnswer({ ...round, balanceAfter: player.balance });
+    keepAnswer(player, id, answer);
+    // a bonus stays open: the next spin goes the normal way (it pays a bonus left open first)
+    if (round.bonus) forgetPlayer(userId);
+    const entry: FastSpinEntry = { round, vendorKey: game.vendorKey, aside, rtpPercent: game.rtpPercent, syncCycle: cycleWouldMove(hold) };
+    if (entry.syncCycle) forgetHold(game.vendorKey); // the cycle moves on first (a write): then it's read again
+    return { answer, saving: saveFastSpin(entry) };
+  }
+  return null; // not reached: a loss always fits
+}
+
+/**
+ * Saves a fast spin to the database: the round, its money taken from the hold, the balance moved, then its
+ * records. Every step is safe to repeat (a restart saves the journal's spins again).
+ */
+function saveFastRound(entry: FastSpinEntry): Promise<void> {
+  return asFastSpinWrite(async () => {
+    const { round } = entry;
+    const userId = String(round.userId);
+    try {
+      await GameRound.create(round);
+    } catch (err: any) {
+      if (err?.code !== 11000) throw err;
+      const saved = await GameRound.findById(round._id).select("historyId").lean<{ historyId?: Types.ObjectId }>();
+      if (!saved || String(saved.historyId) !== String(round.historyId)) {
+        // the same spin id was played elsewhere first (never expected): that one stands, nothing moved here
+        console.error(`[fast spins] ${round._id} was already played another way: the answer from memory wasn't saved`);
+        forgetPlayer(userId);
+        forgetHold(entry.vendorKey);
+        return;
+      }
+    }
+    await takeFromHoldOnce(entry.vendorKey, round._id, round.bet, entry.aside, entry.rtpPercent);
+    let paid: Paid;
+    try {
+      paid = await moveBalance(round.userId, round._id, round.bet, round.win);
+    } catch (err) {
+      if (!(err instanceof InsufficientBalanceError)) throw err;
+      // never expected (every other balance write waits for this saving): logged for the records
+      console.error(`[fast spins] ${round._id} was shown, but the balance didn't cover its bet any more: not paid, its money went back to the hold`);
+      await returnToHold(round.vendorId, cents(round.win + round.reserved), round.bet, entry.rtpPercent);
+      await GameRound.deleteOne({ _id: round._id });
+      forgetPlayer(userId);
+      forgetHold(entry.vendorKey);
+      return;
+    }
+    await closeRound(round, paid);
+  });
+}
+
+/** At startup, before requests: fast spins answered but not saved when the server stopped are saved. */
+export function startFastSpinSaving(): Promise<void> {
+  return startFastSpins(saveFastRound);
+}
+
 /** What the player asked to play, checked against the game as it is now. `balance`: already read. */
 async function stakeOf(engine: PlayEngine, config: unknown, userId: string, body: Record<string, unknown>, balance?: number): Promise<Stake> {
+  const stake = stakeFor(engine, config, userId, body);
+  if (balance === undefined) {
+    const user = await User.findById(userId).select("balance").lean();
+    if (!user) throw new PlayError(404, "User not found");
+    balance = user.balance;
+  }
+  if (balance < stake.cost - 1e-6) throw new InsufficientBalanceError(balance);
+  return stake;
+}
+
+/** What the player asked to play, checked against the game (not against the balance). */
+function stakeFor(engine: PlayEngine, config: unknown, userId: string, body: Record<string, unknown>): Stake {
   let stake: Stake;
   try {
     if (engine.stake) stake = engine.stake(config, body, userId);
@@ -496,12 +702,6 @@ async function stakeOf(engine: PlayEngine, config: unknown, userId: string, body
   if (typeof body.cost === "number" && Math.abs(body.cost - stake.cost) > 0.005) {
     throw new PlayError(409, "The price changed. Please reload the game.");
   }
-  if (balance === undefined) {
-    const user = await User.findById(userId).select("balance").lean();
-    if (!user) throw new PlayError(404, "User not found");
-    balance = user.balance;
-  }
-  if (balance < stake.cost - 1e-6) throw new InsufficientBalanceError(balance);
   return stake;
 }
 
@@ -544,33 +744,7 @@ async function decide(
     if (!(await takeFromHold(snap, engine.gameId, userId, cost, aside, later))) continue;
     notePlayed(ctx, engine.maxWin(outcome));
 
-    const now = new Date();
-    const round: IGameRound = {
-      _id: id,
-      userId: new Types.ObjectId(userId),
-      vendorId: snap.vendorId,
-      gameId: engine.gameId,
-      status: "decided",
-      open: true,
-      bet: cost,
-      win: built.win,
-      rows: (built.rows ?? []).slice(1).map((r) => ({ historyId: new Types.ObjectId(), ...r })),
-      ...(stake.once ? { once: stake.once } : {}),
-      view: built.view,
-      reelSymbols: built.reelSymbols,
-      funding: snap.boost ? "boost" : "hold",
-      reserved,
-      bonus: offers ? { offers, index: 0, choice: !!built.choices } : null,
-      bonusWin: null,
-      holdSettled: false,
-      balanceAfter: null,
-      bonusBalanceAfter: null,
-      historyId: new Types.ObjectId(),
-      bonusHistoryId: new Types.ObjectId(),
-      createdAt: now,
-      updatedAt: now,
-      expireAt: null,
-    };
+    const round = newRound(engine, userId, id, snap, stake, built, offers, reserved);
     try {
       await GameRound.create(round);
       return round;
@@ -586,6 +760,46 @@ async function decide(
     }
   }
   throw new PlayError(503, "The game is busy. Please spin again.");
+}
+
+/** A decided round, as saved (status "decided" until its records are written). */
+function newRound(
+  engine: PlayEngine,
+  userId: string,
+  id: string,
+  snap: PlaySnapshot,
+  stake: Stake,
+  built: BuiltSpin,
+  offers: RoundOffer[] | undefined,
+  reserved: number
+): IGameRound {
+  const now = new Date();
+  return {
+    _id: id,
+    userId: new Types.ObjectId(userId),
+    vendorId: snap.vendorId,
+    gameId: engine.gameId,
+    status: "decided",
+    open: true,
+    bet: stake.cost,
+    win: built.win,
+    rows: (built.rows ?? []).slice(1).map((r) => ({ historyId: new Types.ObjectId(), ...r })),
+    ...(stake.once ? { once: stake.once } : {}),
+    view: built.view,
+    reelSymbols: built.reelSymbols,
+    funding: snap.boost ? "boost" : "hold",
+    reserved,
+    bonus: offers ? { offers, index: 0, choice: !!built.choices } : null,
+    bonusWin: null,
+    holdSettled: false,
+    balanceAfter: null,
+    bonusBalanceAfter: null,
+    historyId: new Types.ObjectId(),
+    bonusHistoryId: new Types.ObjectId(),
+    createdAt: now,
+    updatedAt: now,
+    expireAt: null,
+  };
 }
 
 /** Players known to have no old reward (new ones are never made), so a spin needn't ask every time. */
@@ -655,6 +869,8 @@ export async function takeBonus(engine: PlayEngine, userId: string, bonusId: unk
 export async function recoverPlay(engine: PlayEngine, userId: string, spinId?: unknown) {
   const id = spinId === undefined || spinId === null ? null : roundId(userId, spinId);
   return oneAtATime(userId, async () => {
+    forgetPlayer(userId);
+    if (!(await saveFailedFor(userId))) throw new PlayError(503, "The game is busy. Please try again.");
     const bonusPaid = await finishOpen(userId, engine.gameId);
     let round = id ? await GameRound.findById(id).lean<IGameRound>() : null;
     if (id && !round) {

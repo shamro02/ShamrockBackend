@@ -1,4 +1,5 @@
 import { Schema, model, Document, Types } from "mongoose";
+import { keyOfUserIdFilter, watchSchema } from "../services/fastSpinWatch";
 
 /**
  * pending   → created by the Super Admin, waiting for the player's next spin (no expiry).
@@ -63,5 +64,12 @@ const playerRewardSchema = new Schema<IPlayerReward>(
 );
 
 playerRewardSchema.index({ userId: 1, status: 1, createdAt: 1 });
+
+// a reward or recovery changes how a player's spins play: fast spins drop what they kept (services/fastSpinWatch.ts)
+watchSchema(playerRewardSchema, {
+  area: "extras",
+  keyOfFilter: keyOfUserIdFilter,
+  keyOfDoc: (doc) => (doc.userId ? String(doc.userId) : null),
+});
 
 export const PlayerReward = model<IPlayerReward>("PlayerReward", playerRewardSchema);
