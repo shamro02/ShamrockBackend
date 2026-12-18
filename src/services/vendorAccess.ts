@@ -12,7 +12,7 @@ import { verifyToken } from "../utils/jwt";
 const CACHE_MS = 10_000;
 /** An entry older than CACHE_MS is still used (and read again in the background, so a spin doesn't wait
  * for it) up to this age; past it the request waits for the read. */
-const STALE_MAX_MS = 5 * 60_000;
+const STALE_MAX_MS = 30 * 60_000;
 const rereading = new Set<string>();
 
 /** A cached value: fresh, or stale and being read again in the background; undefined = read it now. */

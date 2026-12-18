@@ -24,8 +24,11 @@ import { readHoldCopy, type HoldCopy } from "./houseHold";
 export const FAST_SPINS_ON =
   process.env.FAST_SPINS !== "0" && !(process.env.exec_mode === "cluster_mode" && process.env.instances !== "1");
 
-/** Game settings kept this long; then one spin goes the normal way and reads them again. */
-const GAME_KEEP_MS = 60_000;
+/** A game's settings older than this are read again in the background (the spin doesn't wait for it)… */
+const GAME_FRESH_MS = 60_000;
+/** …and up to this age still played meanwhile; past it, a spin goes the normal way. A reward, a boost or a
+ * recovery given to the player drops them at once anyway (fastSpinWatch "extras"). */
+const GAME_KEEP_MS = 30 * 60_000;
 /** Answers kept for repeats of the same spin id (a lost answer asked again). */
 const ANSWERS_KEPT = 20;
 
@@ -53,14 +56,41 @@ onDrop("extras", (userId) => {
 });
 
 /** What a fast spin plays from, if this player's next spin of `gameId` can be one. */
-export function fastSpinCopies(userId: string, gameId: string): { player: PlayerCopy; game: GameCopy; hold: HoldCopy } | null {
+export function fastSpinCopies(
+  userId: string,
+  gameId: string
+): { player: PlayerCopy; game: GameCopy; hold: HoldCopy; stale: boolean } | null {
   if (!FAST_SPINS_ON || failedFor(userId)) return null;
   const player = players.get(userId);
   const game = player?.games.get(gameId);
-  if (!player || !game || Date.now() - game.at > GAME_KEEP_MS) return null;
+  if (!player || !game) return null;
+  const age = Date.now() - game.at;
+  if (age > GAME_KEEP_MS) return null;
   const hold = holds.get(game.vendorKey);
   if (!hold) return null;
-  return { player, game, hold };
+  return { player, game, hold, stale: age > GAME_FRESH_MS };
+}
+
+/**
+ * A game's settings read again (refreshFastGame, in the background): kept if nothing about the player's
+ * rewards changed while they were read. `next` null (a boost or a recovery now): its spins go the normal way.
+ */
+export function refreshGameCopy(
+  userId: string,
+  gameId: string,
+  next: { vendorId: Types.ObjectId | null; vendorKey: string; rtpPercent: number } | null,
+  stamp: string | null
+): void {
+  const game = players.get(userId)?.games.get(gameId);
+  if (!game) return;
+  // another Vendor now (its hold isn't kept), or it can't be told: the next spin reads it all the normal way
+  if (!next || !stampStillGood("extras", userId, stamp) || next.vendorKey !== game.vendorKey) {
+    players.get(userId)?.games.delete(gameId);
+    return;
+  }
+  game.vendorId = next.vendorId;
+  game.rtpPercent = next.rtpPercent;
+  game.at = Date.now();
 }
 
 /** Keeps an answer for a repeat of the same spin. */
@@ -122,7 +152,10 @@ export interface FastSpinEntry {
   syncCycle: boolean;
 }
 
-const JOURNAL = process.env.FAST_SPINS_JOURNAL || path.join(process.cwd(), "data", "fast-spins.journal");
+/** One JSON object per line ("JSON Lines"): a spin is one line added at the end, so a crash can only cut the last one. */
+const JOURNAL = process.env.FAST_SPINS_JOURNAL || path.join(process.cwd(), "data", "fast-spins.jsonl");
+/** The journal's name before 2026-12-18: read once at startup (anything left in it is saved), then removed. */
+const OLD_JOURNAL = path.join(process.cwd(), "data", "fast-spins.journal");
 /** The journal starts over (when nothing in it is waiting) past this size. */
 const JOURNAL_MAX_BYTES = 5 * 1024 * 1024;
 const RETRY_MS = 15_000;
@@ -217,10 +250,14 @@ export async function startFastSpins(save: (entry: FastSpinEntry) => Promise<voi
   saver = save;
   fs.mkdirSync(path.dirname(JOURNAL), { recursive: true });
   let text = "";
-  try {
-    text = fs.readFileSync(JOURNAL, "utf8");
-  } catch {
-    /* no journal yet */
+  const hadOld = OLD_JOURNAL !== JOURNAL && fs.existsSync(OLD_JOURNAL);
+  for (const file of hadOld ? [OLD_JOURNAL, JOURNAL] : [JOURNAL]) {
+    try {
+      text += fs.readFileSync(file, "utf8");
+      if (text && !text.endsWith("\n")) text += "\n";
+    } catch {
+      /* no journal yet */
+    }
   }
   const waiting = new Map<string, FastSpinEntry>();
   for (const line of text.split("\n")) {
@@ -245,6 +282,7 @@ export async function startFastSpins(save: (entry: FastSpinEntry) => Promise<voi
   if (waiting.size > 0) console.log(`[fast spins] saved ${waiting.size - left.length} of ${waiting.size} spins left in the journal`);
   // the journal starts over with only what's still waiting
   fs.writeFileSync(JOURNAL, left.map((entry) => JSON.stringify({ t: "spin", entry }) + "\n").join(""));
+  if (hadOld) fs.rmSync(OLD_JOURNAL, { force: true });
   unsaved = left.length;
   for (const entry of left) failed.set(entry.round._id, { entry, userId: String(entry.round.userId) });
 

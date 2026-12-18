@@ -13,8 +13,9 @@ export const SESSION_REPLACED_CODE = "SESSION_REPLACED";
  * account is written (logged in elsewhere, disabled, removed…: services/fastSpinWatch.ts), so a spin
  * doesn't wait for the database just to check it. */
 const KEEP_MS = 15_000;
-/** Older than KEEP_MS (up to this): still used while it's read again in the background. */
-const STALE_MS = 60_000;
+/** Older than KEEP_MS (up to this): still used while it's read again in the background — so a player who
+ * paused doesn't wait on their next spin. Any write to the account drops it at once. */
+const STALE_MS = 30 * 60_000;
 const LOGIN_FIELDS = "disabled deletedAt role lastActiveAt sessionId idleLocked";
 type LoginUser = { disabled?: boolean; deletedAt?: Date | null; role: UserRole; lastActiveAt?: Date | null; sessionId?: string | null; idleLocked?: boolean };
 const kept = new Map<string, { user: LoginUser; at: number }>();
@@ -59,8 +60,9 @@ async function readLoginUser(userId: string, keep: boolean): Promise<LoginUser |
   return user;
 }
 
-/** Spins (POST …/play): the requests a player sends most, and waits on. */
-const isSpin = (req: Request) => req.method === "POST" && /\/play$/.test(req.originalUrl.split("?")[0]);
+/** Spins (POST …/play): the requests a player sends most, and waits on — and the game opening (POST
+ * …/recover), so the login is ready for the first spin. */
+const isSpin = (req: Request) => req.method === "POST" && /\/(play|recover)$/.test(req.originalUrl.split("?")[0]);
 
 export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   const header = req.headers.authorization;

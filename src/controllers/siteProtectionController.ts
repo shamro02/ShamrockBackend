@@ -4,6 +4,9 @@ import { emitSiteEvent, type SiteEvent } from "../realtime/eventBus";
 
 /** Reads are frequent (every page load, every player request) — cache the switches briefly. */
 const CACHE_MS = 15_000;
+/** Older than CACHE_MS (up to this): still used while it's read again in the background. Saving the
+ * switches here drops it at once (saveSiteProtection). */
+const STALE_MS = 30 * 60_000;
 const MESSAGE_MAX = 300;
 
 interface SiteSwitches {
@@ -19,7 +22,7 @@ async function readSwitches(): Promise<SiteSwitches> {
   if (cached && Date.now() - cached.at < CACHE_MS) return cached;
   // a little older: still used while it's read again in the background (players' requests don't wait;
   // switching maintenance on still reaches them within a request or two)
-  if (cached && Date.now() - cached.at < CACHE_MS * 4) {
+  if (cached && Date.now() - cached.at < STALE_MS) {
     if (!rereading) {
       rereading = true;
       readSwitchesNow()
