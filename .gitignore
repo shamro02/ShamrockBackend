@@ -9,3 +9,4 @@ data/*.mmdb.download
 
 # fast spins journal (services/fastSpins.ts): this server's own, never committed
 data/fast-spins.journal
+data/fast-spins.jsonl

@@ -27,8 +27,10 @@ import {
   extrasStamp,
   fastSpinCopies,
   forgetHold,
+  FAST_SPINS_ON,
   forgetPlayer,
   keepAnswer,
+  refreshGameCopy,
   keepPlayer,
   saveFailedFor,
   saveFastSpin,
@@ -579,6 +581,29 @@ async function keepForFastSpins(engine: PlayEngine, userId: string, balance: { v
   await keepPlayer(userId, engine.gameId, balance, { vendorId, vendorKey: holdKeyOf(vendorId), rtpPercent, stamp });
 }
 
+const refreshingGames = new Set<string>();
+
+/** Reads a kept game's settings again (the player's Vendor, the game's RTP, no boost or recovery), in the
+ * background: the spin that asked doesn't wait. */
+function refreshFastGame(engine: PlayEngine, userId: string): void {
+  const key = `${userId}|${engine.gameId}`;
+  if (refreshingGames.has(key)) return;
+  refreshingGames.add(key);
+  (async () => {
+    const stamp = extrasStamp(userId);
+    const vendorId = await playerVendorId(userId);
+    const [rtpPercent, left, boost] = await Promise.all([
+      holdRtpPercent(vendorId, engine.gameId),
+      recoveryLeft(userId),
+      NON_SLOT_GAMES.has(engine.gameId) ? Promise.resolve(null) : activeBoost(userId),
+    ]);
+    const steered = left > 0 || (boost && boost.left > 0);
+    refreshGameCopy(userId, engine.gameId, steered ? null : { vendorId, vendorKey: holdKeyOf(vendorId), rtpPercent }, stamp);
+  })()
+    .catch((err) => console.error("[game rounds] couldn't read a kept game's settings again", err))
+    .finally(() => refreshingGames.delete(key));
+}
+
 /**
  * A spin decided from memory, the same way decide() does it (same draw, same hold checks, same round),
  * then answered at once and saved right after. null: this spin goes the normal way.
@@ -587,6 +612,8 @@ function fastSpin(engine: PlayEngine, userId: string, id: string, body: Record<s
   const copies = fastSpinCopies(userId, engine.gameId);
   if (!copies) return null;
   const { player, game, hold } = copies;
+  // kept a while (the player paused): still played, and read again in the background for the next spins
+  if (copies.stale) refreshFastGame(engine, userId);
   const repeat = player.answers.get(id);
   if (repeat) return { answer: repeat as ReturnType<typeof spinAnswer>, saving: Promise.resolve() };
   if (!noOldReward.has(userId)) return null;
@@ -868,6 +895,35 @@ export async function takeBonus(engine: PlayEngine, userId: string, bonusId: unk
  */
 export async function recoverPlay(engine: PlayEngine, userId: string, spinId?: unknown) {
   const id = spinId === undefined || spinId === null ? null : roundId(userId, spinId);
+  const recovered = recoverTurn(engine, userId, id);
+  // the game is opening (or coming back): right after, in the player's turn, the first spin gets ready too
+  oneAtATime(userId, () => readyForFastSpins(engine, userId)).catch((err) =>
+    console.error("[game rounds] couldn't get this player ready for fast spins", err)
+  );
+  return recovered;
+}
+
+/**
+ * While the game loads: reads what a fast spin starts from (the balance, this game's odds and settings, the
+ * Vendor's hold) and keeps it, so the first spin is fast too. Only reads: nothing is drawn or moved, and
+ * anything written meanwhile drops it (stamps). A spin pressed before it's ready waits for it in the
+ * player's turn, then plays fast; a player with an old reward, a boost or a recovery plays the normal way.
+ */
+async function readyForFastSpins(engine: PlayEngine, userId: string): Promise<void> {
+  if (!FAST_SPINS_ON || fastSpinCopies(userId, engine.gameId)) return;
+  const stamp = balanceStamp(userId);
+  const [oldReward, user, vendorId] = await Promise.all([
+    noOldReward.has(userId) ? Promise.resolve(false) : hasOpenReward(userId),
+    User.findById(userId).select("balance").lean(),
+    playerVendorId(userId),
+  ]);
+  if (oldReward || !user) return; // an old reward is paid with the next spin, the normal way
+  noOldReward.add(userId);
+  await configFor(engine, vendorId); // the odds, kept for keptConfig
+  await keepForFastSpins(engine, userId, { value: user.balance, stamp });
+}
+
+function recoverTurn(engine: PlayEngine, userId: string, id: string | null) {
   return oneAtATime(userId, async () => {
     forgetPlayer(userId);
     if (!(await saveFailedFor(userId))) throw new PlayError(503, "The game is busy. Please try again.");
