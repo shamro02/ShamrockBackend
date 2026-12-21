@@ -52,9 +52,10 @@ export type VendorPermission = (typeof VENDOR_PERMISSION_KEYS)[number];
 const KEYS = new Set<string>(VENDOR_PERMISSION_KEYS);
 
 /**
- * The access every new Vendor starts with (the same as the "jhonsmith" Vendor's): the Overview,
- * managing its own players, adding / removing their money, announcements and the Jackpot Record. The admin can change it in the
- * Dashboard access popup, where these come pre-ticked (frontend admin/vendorPermissions.ts).
+ * The access every new Vendor starts with: the Overview, managing its own players (not viewing
+ * their passwords — Super Admin grant only), adding / removing their money, the Transactions Report and the
+ * Jackpot Record. The parent can untick any of them in the Dashboard access popup, where these come
+ * pre-ticked (frontend admin/vendorPermissions.ts).
  */
 export const DEFAULT_VENDOR_PERMISSIONS: VendorPermission[] = [
   "overview.view",
@@ -62,12 +63,11 @@ export const DEFAULT_VENDOR_PERMISSIONS: VendorPermission[] = [
   "players.create",
   "players.edit",
   "players.reset_password",
-  "players.view_password",
   "players.disable",
   "players.delete",
   "balance.add",
   "balance.remove",
-  "announcements.manage",
+  "transactions.view",
   "jackpot_records.view",
 ];
 
@@ -91,47 +91,72 @@ export const SITE_PERMISSION_KEYS: VendorPermission[] = [
   "fish_game.manage",
 ];
 
-/**
- * What a new distributor / sub-distributor starts with when nothing is chosen: watching the vendors
- * and players below it (reports, Live Feed), plus everything a new vendor gets by default — an
- * account can only pass on what it has itself, so a sub-distributor needs these to give them to its
- * vendors. (Managing players stays the vendor's job — requireVendorAccess.)
- */
-export const DEFAULT_PARTNER_PERMISSIONS: VendorPermission[] = VENDOR_PERMISSION_KEYS.filter(
-  (k) =>
-    DEFAULT_VENDOR_PERMISSIONS.includes(k) ||
-    k === "earnings.view" ||
-    k === "transactions.view" ||
-    k === "live_feed.view" ||
-    k.startsWith("accounts.")
-);
-
 /** Managing the accounts below: only distributors / sub-distributors (a vendor has none). */
 export const ACCOUNT_PERMISSION_KEYS: VendorPermission[] = VENDOR_PERMISSION_KEYS.filter((k) => k.startsWith("accounts."));
 /** Never given to anyone — Super Admin only. */
 export const ADMIN_ONLY_PERMISSION_KEYS: VendorPermission[] = ["force_outcome.manage"];
+/** Only the Super Admin may tick these for an account — a distributor / sub-distributor never sees
+ * or changes them: viewing passwords, Earnings, Announcements and the site-wide settings. Never ticked by default. */
+export const ADMIN_GRANT_ONLY_KEYS: VendorPermission[] = [
+  "players.view_password",
+  "accounts.view_password",
+  "earnings.view",
+  "announcements.manage",
+  ...SITE_PERMISSION_KEYS,
+];
+
+/**
+ * What each kind of account may ever hold (whoever gives it). Each role has its own list, so a
+ * parent can give its child anything on the child's list without holding it itself:
+ *  - vendor: its own players and their money, reports, announcements, site-wide settings;
+ *  - distributor / sub-distributor: watching what's below (Overview, players list, reports) and
+ *    managing the accounts directly under it — never player actions or money (the vendor's work).
+ */
+export const VENDOR_ALLOWED_KEYS: VendorPermission[] = VENDOR_PERMISSION_KEYS.filter(
+  (k) => !ADMIN_ONLY_PERMISSION_KEYS.includes(k) && !ACCOUNT_PERMISSION_KEYS.includes(k)
+);
+export const PARTNER_ALLOWED_KEYS: VendorPermission[] = [
+  "overview.view",
+  "players.view",
+  "earnings.view",
+  "transactions.view",
+  "live_feed.view",
+  "jackpot_records.view",
+  ...ACCOUNT_PERMISSION_KEYS,
+];
+
+/** What a new distributor / sub-distributor starts with: everything on its list except what only
+ * the Super Admin may grant. The parent can untick any of it. */
+export const DEFAULT_PARTNER_PERMISSIONS: VendorPermission[] = PARTNER_ALLOWED_KEYS.filter((k) => !ADMIN_GRANT_ONLY_KEYS.includes(k));
+
+export type AccountRole = "distributor" | "sub_distributor" | "vendor";
+export const allowedKeysFor = (role: AccountRole): VendorPermission[] => (role === "vendor" ? VENDOR_ALLOWED_KEYS : PARTNER_ALLOWED_KEYS);
 
 /**
  * The permissions an account gets, from what was sent:
  *  - unknown keys → null (refused);
  *  - nothing sent → the default for its role;
- *  - a distributor / sub-distributor never gets the site-wide settings;
- *  - given by a distributor / sub-distributor (`giverPermissions`): only what the giver has itself.
- *    The Super Admin passes null (no limit).
+ *  - only what the account's role may hold (allowedKeysFor) — whatever the giver holds itself;
+ *  - given by a distributor / sub-distributor (`byAdmin` false): the Super-Admin-only keys
+ *    (ADMIN_GRANT_ONLY_KEYS) can't be given or taken away — the account keeps the ones it has now
+ *    (`current`), whatever was sent.
  */
 export function permissionsFor(
   value: unknown,
-  role: "distributor" | "sub_distributor" | "vendor",
-  giverPermissions: string[] | null
+  role: AccountRole,
+  byAdmin: boolean,
+  current: readonly string[] = []
 ): VendorPermission[] | null {
-  const partner = role !== "vendor";
-  const cleaned = value === undefined || value === null ? [...(partner ? DEFAULT_PARTNER_PERMISSIONS : DEFAULT_VENDOR_PERMISSIONS)] : cleanVendorPermissions(value);
+  const cleaned =
+    value === undefined || value === null ? [...(role === "vendor" ? DEFAULT_VENDOR_PERMISSIONS : DEFAULT_PARTNER_PERMISSIONS)] : cleanVendorPermissions(value);
   if (!cleaned) return null;
-  return cleaned.filter(
-    (k) =>
-      !ADMIN_ONLY_PERMISSION_KEYS.includes(k) &&
-      !(partner && SITE_PERMISSION_KEYS.includes(k)) &&
-      !(!partner && ACCOUNT_PERMISSION_KEYS.includes(k)) &&
-      (giverPermissions === null || giverPermissions.includes(k))
-  );
+  const allowed = allowedKeysFor(role);
+  const wanted = new Set<string>(cleaned);
+  if (!byAdmin) {
+    for (const k of ADMIN_GRANT_ONLY_KEYS) {
+      if (current.includes(k)) wanted.add(k);
+      else wanted.delete(k);
+    }
+  }
+  return allowed.filter((k) => wanted.has(k));
 }

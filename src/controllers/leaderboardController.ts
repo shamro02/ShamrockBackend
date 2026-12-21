@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { Types } from "mongoose";
 import { SpinHistory } from "../models/SpinHistory";
 import { User } from "../models/User";
+import { maskUsername } from "../utils/usernames";
 import { RANK_TIERS, monthStart, nextMonthStart, nextWeekStart, sumRankPoints, tierFor, weekStart } from "../services/rankPoints";
 
 /**
@@ -132,7 +133,7 @@ export async function getLeaderboard(req: Request, res: Response): Promise<void>
   const myId = String(me._id);
   const top = ranked.slice(0, TOP).map((r, i) => ({
     rank: i + 1,
-    username: r.username,
+    username: maskUsername(r.username),
     value: r.value,
     tier: r.tier,
     isMe: r.userId === myId,

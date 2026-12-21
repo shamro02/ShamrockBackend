@@ -192,8 +192,8 @@ export async function createVendor(req: Request, res: Response): Promise<void> {
   if (!parentDoc) return void res.status(400).json({ error: "Choose the sub-distributor this vendor belongs to" });
 
   // The dashboard features this Vendor may use — only known keys (config/vendorPermissions.ts); a
-  // sub-distributor can only give what it has itself.
-  const perms = permissionsFor(permissions, "vendor", staff.role === "admin" ? null : staff.permissions);
+  // sub-distributor can give anything a vendor may hold except the Super-Admin-only ones.
+  const perms = permissionsFor(permissions, "vendor", staff.role === "admin");
   if (!perms) return void res.status(400).json({ error: "Unknown permission" });
 
   const name = checkFullName(fullName);
@@ -280,8 +280,8 @@ export async function updateVendorPermissions(req: Request, res: Response): Prom
   const vendor = await findVendor(req.params.id, req.staff);
   if (!vendor || vendor.deletedAt) return void notFound(res);
   if (!Array.isArray(req.body?.permissions)) return void res.status(400).json({ error: "permissions must be a list" });
-  // a sub-distributor can only give what it has itself
-  const perms = permissionsFor(req.body.permissions, "vendor", req.staff!.role === "admin" ? null : req.staff!.permissions);
+  // a sub-distributor can't give or take away the Super-Admin-only ones: the vendor keeps those it has
+  const perms = permissionsFor(req.body.permissions, "vendor", req.staff!.role === "admin", vendor.permissions ?? []);
   if (!perms) return void res.status(400).json({ error: "Unknown permission" });
   vendor.permissions = perms;
   await vendor.save();
