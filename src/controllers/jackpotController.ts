@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { JACKPOT_TIERS, JACKPOT_TIER_LABELS } from "../models/JackpotState";
 import { JackpotHit } from "../models/JackpotHit";
 import { User } from "../models/User";
+import { maskUsername } from "../utils/usernames";
 import { claimHit, onStreamOpened } from "../services/jackpot";
 import { openStream } from "../realtime/jackpotStream";
 import { consumeSseTicket, mintSseTicket } from "../utils/sseTicket";
@@ -57,12 +58,6 @@ export async function claim(req: Request, res: Response): Promise<void> {
 }
 
 const RECORDS_LIMIT = 50;
-
-/** Hides most of a username so other players' accounts aren't exposed: "jackson42" → "ja*****42". */
-function maskUsername(name: string): string {
-  if (name.length <= 4) return `${name[0] ?? "*"}***`;
-  return `${name.slice(0, 2)}${"*".repeat(name.length - 4)}${name.slice(-2)}`;
-}
 
 /** Recent jackpot wins for the player-facing Jackpot Record screen — all tiers, or one when
  * `?tier=` is given. Winners are masked; the caller's own wins are flagged so the screen can show

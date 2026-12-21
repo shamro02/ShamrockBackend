@@ -190,8 +190,8 @@ export async function createPartner(req: Request, res: Response): Promise<void> 
     return void noAccess(res);
   }
 
-  // a distributor can only pass on what it has itself; the Super Admin has no limit
-  const perms = permissionsFor(permissions, role, staff.role === "admin" ? null : staff.permissions);
+  // anything a sub-distributor may hold; passwords / Earnings only when the Super Admin gives them
+  const perms = permissionsFor(permissions, role, staff.role === "admin");
   if (!perms) return void res.status(400).json({ error: "Unknown permission" });
 
   const name = checkFullName(fullName);
@@ -265,7 +265,7 @@ export async function updatePartner(req: Request, res: Response): Promise<void> 
 }
 
 /** PATCH /api/admin/:kind/:id/permissions { permissions[] } — the Super Admin or the account's
- * parent (which can only give what it has itself). */
+ * parent (anything the account's role may hold, except the Super-Admin-only ones). */
 export async function updatePartnerPermissions(req: Request, res: Response): Promise<void> {
   const staff = req.staff!;
   const role = roleParam(req);
@@ -273,7 +273,7 @@ export async function updatePartnerPermissions(req: Request, res: Response): Pro
   if (!account || account.deletedAt) return void notFound(res, role);
   if (!canManage(staff, account, "accounts.edit")) return void noAccess(res);
   if (!Array.isArray(req.body?.permissions)) return void res.status(400).json({ error: "permissions must be a list" });
-  const perms = permissionsFor(req.body.permissions, role, staff.role === "admin" ? null : staff.permissions);
+  const perms = permissionsFor(req.body.permissions, role, staff.role === "admin", account.permissions ?? []);
   if (!perms) return void res.status(400).json({ error: "Unknown permission" });
   account.permissions = perms;
   await account.save();

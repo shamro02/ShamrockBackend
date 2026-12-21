@@ -30,3 +30,13 @@ export async function retireUsername(username: string): Promise<void> {
     { upsert: true }
   );
 }
+
+/** What players see of other players (leaderboard, jackpot record) — never the real username:
+ * "robert" → "ro***rt". Always three stars, so the length doesn't show. Short names show less:
+ * 3–4 letters keep the first and last ("bob" → "b***b"), 1–2 only the first ("al" → "a***"). */
+export function maskUsername(name: string): string {
+  const n = [...name.trim()];
+  if (n.length >= 5) return `${n.slice(0, 2).join("")}***${n.slice(-2).join("")}`;
+  if (n.length >= 3) return `${n[0]}***${n[n.length - 1]}`;
+  return `${n[0] ?? "p"}***`;
+}
