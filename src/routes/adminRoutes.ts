@@ -83,7 +83,8 @@ router.delete("/home-background", requireAdminStaff, asyncHandler(removeHomeBack
 // Overview → Danger zone: every balance / history back to 0 (accounts kept) — Super Admin only,
 // needs "RESET" + the admin's password again (dataResetController)
 router.post("/reset-data", requireAdminStaff, asyncHandler(resetAllData));
-router.use("/player-rewards", requireAdminStaff, playerRewardsRoutes);
+// Reward: the Super Admin, or a vendor the Super Admin gave "player_rewards.manage" (its own players only)
+router.use("/player-rewards", requireAccess("player_rewards.manage"), playerRewardsRoutes);
 // players' withdrawal (redeem) requests — every Vendor decides its own players' (the amount goes to
 // its vendor balance); the Super Admin sees all and decides only for players without a Vendor
 router.use("/withdrawals", withdrawalsRoutes);

@@ -876,7 +876,7 @@ export async function nextOffer(engine: PlayEngine, userId: string, bonusId: unk
 /** "Take it": pays the offer on screen — or the feature picked (`choice`), and shows what it plays. */
 export async function takeBonus(engine: PlayEngine, userId: string, bonusId: unknown, choice?: unknown) {
   const id = roundId(userId, bonusId);
-  return oneAtATime(userId, async () => {
+  const answer = await oneAtATime(userId, async () => {
     const round = await GameRound.findOne({ _id: id, gameId: engine.gameId }).lean<IGameRound>();
     if (!round?.bonus || round.status === "decided") throw new PlayError(404, "No pending bonus round found");
     if (round.bonus.choice && round.status === "bonus" && !(Number.isInteger(choice) && round.bonus.offers[choice as number])) {
@@ -886,6 +886,21 @@ export async function takeBonus(engine: PlayEngine, userId: string, bonusId: unk
     const { offers, index } = done.bonus!;
     return { ...(offers[index].view ?? {}), choice: index, winAmount: done.bonusWin ?? 0, balance: done.bonusBalanceAfter ?? 0 };
   });
+  // A spin that lands a bonus switches this player's fast spins off (the bonus is open), and before this
+  // only a spin played the normal way switched them back on — so the first spin after every bonus went
+  // the slow way (~1.4 s on the live server, several database trips). Now that it's paid, they're got
+  // ready again right away, in the player's turn, while the bonus plays on their screen.
+  oneAtATime(userId, () => readyAfterBonus(engine, userId)).catch((err) =>
+    console.error("[game rounds] couldn't get this player ready for fast spins after a bonus", err)
+  );
+  return answer;
+}
+
+/** After a bonus is paid: fast spins again, unless something is still open (the next spin pays that first,
+ * the normal way). */
+async function readyAfterBonus(engine: PlayEngine, userId: string): Promise<void> {
+  if (await GameRound.exists({ userId, gameId: engine.gameId, open: true })) return;
+  await readyForFastSpins(engine, userId);
 }
 
 /**

@@ -5,9 +5,40 @@ import { User } from "../../models/User";
 import { REWARD_GAMES } from "../../services/playerRewards";
 import { recoveriesOf, RECOVERY_IDLE_DAYS, RECOVERY_RTP_PERCENT } from "../../services/playerRecovery";
 import { DEFAULT_BOOST_RTP, DEFAULT_FREE_SPINS_PERCENT } from "../../services/rewardBoost";
+import { holdPool, houseHoldPool, vendorHold } from "../../services/houseHold";
+import { playerScope } from "../../middleware/requireStaff";
+
+/** A vendor's rewards only (the Super Admin: everyone's). */
+function rewardScope(req: Request): Record<string, unknown> {
+  return req.staff?.role === "vendor" ? { vendorId: new Types.ObjectId(req.staff.userId) } : {};
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
- * Player Rewards (Super Admin only — mounted behind requireAdminStaff): give a player a one-time
+ * GET /pools — the vendors a reward can be given for, with the reward money (house hold pool) it is
+ * paid from and the benchmark pool. The Super Admin: every vendor (and "none"); a vendor: only itself.
+ */
+export async function listRewardPools(req: Request, res: Response): Promise<void> {
+  const row = async (vendorKey: string, vendor: string, id: Types.ObjectId | null) => {
+    const doc = await vendorHold(id);
+    return { vendorKey, vendor, housePool: round2(houseHoldPool(doc)), hold: round2(holdPool(doc)) };
+  };
+  if (req.staff?.role === "vendor") {
+    const me = await User.findById(req.staff.userId).select("username").lean();
+    res.json({ vendors: me ? [await row(String(me._id), me.username, me._id as Types.ObjectId)] : [] });
+    return;
+  }
+  const vendors = await User.find({ role: "vendor", deletedAt: null }).select("username").sort({ username: 1 }).lean();
+  const rows = await Promise.all([
+    ...vendors.map((v) => row(String(v._id), v.username, v._id as Types.ObjectId)),
+    row("none", "No vendor", null),
+  ]);
+  res.json({ vendors: rows });
+}
+
+/**
+ * Player Rewards (the Super Admin, or a vendor given player_rewards.manage — its own players only): give a player a one-time
  * reward that the game pays as a free spins round on their very next spin (any game in
  * REWARD_GAMES); its symbol wins add up to exactly the amount. No expiry; can be cancelled while
  * still pending.
@@ -52,7 +83,7 @@ function toRow(r: {
 
 export async function listPlayerRewards(req: Request, res: Response): Promise<void> {
   const status = String(req.query.status ?? "all");
-  const filter: Record<string, unknown> = {};
+  const filter: Record<string, unknown> = { ...rewardScope(req) };
   if (["pending", "active", "paid", "cancelled"].includes(status)) filter.status = status;
   if (typeof req.query.userId === "string" && Types.ObjectId.isValid(req.query.userId)) filter.userId = req.query.userId;
   const rows = await PlayerReward.find(filter)
@@ -118,7 +149,8 @@ export async function createPlayerReward(req: Request, res: Response): Promise<v
     res.status(400).json({ error: "Note must be at most 200 characters" });
     return;
   }
-  const player = await User.findOne({ _id: userId, role: "user", deletedAt: null }).select("vendorId username").lean();
+  // a vendor: only its own players
+  const player = await User.findOne({ ...playerScope(req.staff!), _id: userId, deletedAt: null }).select("vendorId username").lean();
   if (!player) {
     res.status(404).json({ error: "Player not found" });
     return;
@@ -145,7 +177,7 @@ export async function cancelPlayerReward(req: Request, res: Response): Promise<v
     return;
   }
   const reward = await PlayerReward.findOneAndUpdate(
-    { _id: req.params.id, status: "pending" },
+    { ...rewardScope(req), _id: req.params.id, status: "pending" },
     { $set: { status: "cancelled", cancelledAt: new Date() } },
     { new: true }
   )
