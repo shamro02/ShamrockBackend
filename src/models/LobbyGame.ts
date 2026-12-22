@@ -13,6 +13,9 @@ export interface ILobbyGame extends Document {
   visible: boolean;
   /** null = explicitly no badge. */
   tag: LobbyTag | null;
+  /** Super Admin's site-wide switch: false = the game is off for everyone — no lobby card, can't be
+   * opened or played, and left out of the Vendors' game list. */
+  enabled: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -22,6 +25,7 @@ const lobbyGameSchema = new Schema<ILobbyGame>(
     slug: { type: String, required: true, unique: true },
     visible: { type: Boolean, required: true, default: true },
     tag: { type: String, enum: [...LOBBY_TAGS, null], default: null },
+    enabled: { type: Boolean, required: true, default: true },
   },
   { timestamps: true }
 );

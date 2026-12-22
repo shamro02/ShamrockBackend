@@ -5,7 +5,7 @@ import { requireAuth } from "../middleware/requireAuth";
 import { getFavorites, setFavorite } from "../controllers/favoritesController";
 import { getMyAnnouncements, markAnnouncementsRead, clearAnnouncements } from "../controllers/announcementsController";
 import { getLeaderboard, getMyLevel } from "../controllers/leaderboardController";
-import { playerBlockedGames } from "../services/vendorAccess";
+import { playerVendorId, vendorBlockedGames } from "../services/vendorAccess";
 import { claimReward, hasOpenReward } from "../services/playerRewards";
 import { asyncHandler } from "../utils/asyncHandler";
 import { changeMyPassword } from "../controllers/passwordController";
@@ -45,11 +45,13 @@ router.post(
     res.json({ reward: await claimReward(req.userId!, gameId) });
   })
 );
-/** Games switched off for this player by the admin (their Vendor's list) — the lobby hides them. */
+/** Games switched off for this player's Vendor — the lobby hides them. Only the Vendor's list: the games
+ * switched off site-wide (Games On/Off) reach the page live over its socket ("lobby"), so switching one
+ * back on shows it without a reload. The server still refuses both (services/vendorAccess.ts). */
 router.get(
   "/blocked-games",
   asyncHandler(async (req, res) => {
-    res.json({ blockedGames: await playerBlockedGames(req.userId!) });
+    res.json({ blockedGames: await vendorBlockedGames(await playerVendorId(req.userId!)) });
   })
 );
 /** Announcements from the player's own Vendor (home page megaphone) and marking them read. */

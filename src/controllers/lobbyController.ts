@@ -7,6 +7,8 @@ export interface LobbyGameOverride {
   slug: string;
   visible: boolean;
   tag: LobbyTag | null;
+  /** false = switched off site-wide by the Super Admin. */
+  enabled: boolean;
 }
 
 /** Its own bus (not the shared eventBus) because every open home page holds a listener — that
@@ -24,10 +26,15 @@ let overridesCache: { at: number; games: LobbyGameOverride[] } | null = null;
 
 export async function listOverrides(): Promise<LobbyGameOverride[]> {
   if (overridesCache && Date.now() - overridesCache.at < OVERRIDES_CACHE_MS) return overridesCache.games;
-  const docs = await LobbyGame.find().select("slug visible tag").lean();
-  const games = docs.map((d) => ({ slug: d.slug, visible: d.visible, tag: d.tag ?? null }));
+  const docs = await LobbyGame.find().select("slug visible tag enabled").lean();
+  const games = docs.map((d) => ({ slug: d.slug, visible: d.visible, tag: d.tag ?? null, enabled: d.enabled !== false }));
   overridesCache = { at: Date.now(), games };
   return games;
+}
+
+/** Games the Super Admin switched off site-wide. */
+export async function disabledGames(): Promise<string[]> {
+  return (await listOverrides()).filter((g) => !g.enabled).map((g) => g.slug);
 }
 
 /** Public: the lobby is browsable signed-out, so no auth. */
@@ -68,5 +75,28 @@ export async function updateLobbyGame(req: Request, res: Response): Promise<void
   overridesCache = null;
   const games = await listOverrides();
   lobbyBus.emit("lobby", { games });
-  res.json({ game: { slug: doc.slug, visible: doc.visible, tag: doc.tag ?? null } });
+  res.json({ game: { slug: doc.slug, visible: doc.visible, tag: doc.tag ?? null, enabled: doc.enabled !== false } });
+}
+
+/** Super Admin: switches one game on or off for the whole site. Its card setting (shown/hidden, badge)
+ * and every Vendor's own game list are kept, so switching it back on restores them. */
+export async function setGameEnabled(req: Request, res: Response): Promise<void> {
+  const { slug } = req.params;
+  const { enabled } = req.body ?? {};
+
+  if (!SLUG_PATTERN.test(slug)) {
+    res.status(400).json({ error: "Invalid game slug" });
+    return;
+  }
+  if (typeof enabled !== "boolean") {
+    res.status(400).json({ error: "enabled must be true or false" });
+    return;
+  }
+
+  const doc = await LobbyGame.findOneAndUpdate({ slug }, { $set: { enabled } }, { upsert: true, new: true, setDefaultsOnInsert: true });
+
+  overridesCache = null;
+  const games = await listOverrides();
+  lobbyBus.emit("lobby", { games });
+  res.json({ game: { slug: doc.slug, visible: doc.visible, tag: doc.tag ?? null, enabled: doc.enabled !== false } });
 }

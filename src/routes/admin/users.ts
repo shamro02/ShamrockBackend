@@ -27,7 +27,7 @@ import {
 const router = Router();
 
 router.get("/online-now", requireAccess("players.view", "overview.view"), asyncHandler(onlineNow));
-router.get("/", requireAccess("players.view", "force_outcome.manage"), asyncHandler(listUsers));
+router.get("/", requireAccess("players.view", "player_rewards.manage"), asyncHandler(listUsers));
 router.post("/", requireAccess("players.create"), asyncHandler(createUser));
 router.get("/:id", requireAccess("players.view"), asyncHandler(getUser));
 router.patch("/:id", requireVendorAccess("players.edit"), asyncHandler(updateUser));

@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import { Types } from "mongoose";
 import { User } from "../models/User";
 import { verifyToken } from "../utils/jwt";
+import { disabledGames } from "../controllers/lobbyController";
 
 /**
  * Per-Vendor game access and "which Vendor is this player under" — on the hot path (every spin
@@ -74,9 +75,12 @@ export function invalidateVendorAccessCache(vendorId?: string): void {
   vendorOfPlayer.clear();
 }
 
-/** Games switched off for this player (their Vendor's list). */
+/** Games switched off for this player: the ones the Super Admin switched off site-wide, plus their
+ * Vendor's list. */
 export async function playerBlockedGames(userId: string): Promise<string[]> {
-  return vendorBlockedGames(await playerVendorId(userId));
+  const [offSiteWide, vendorList] = await Promise.all([disabledGames(), playerVendorId(userId).then(vendorBlockedGames)]);
+  if (offSiteWide.length === 0) return vendorList;
+  return [...new Set([...offSiteWide, ...vendorList])];
 }
 
 /** The Keno games share one RTP config ("keno"): it's blocked only when all of them are. */

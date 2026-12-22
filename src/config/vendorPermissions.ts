@@ -28,6 +28,10 @@ export const VENDOR_PERMISSION_KEYS = [
   // Game control — Reward is Super Admin only now: never given to anyone (kept as a key so accounts
   // that still have it stored load without errors)
   "force_outcome.manage",
+  // Reward for the Vendor's own players, paid from its own reward money — only the Super Admin can give
+  // it, and only to a vendor. A new key on purpose: force_outcome.manage may still be stored on old
+  // accounts and must stay dead.
+  "player_rewards.manage",
   // Distributors / sub-distributors: managing the accounts directly under them (a distributor its
   // sub-distributors, a sub-distributor its vendors)
   "accounts.create",
@@ -102,6 +106,7 @@ export const ADMIN_GRANT_ONLY_KEYS: VendorPermission[] = [
   "accounts.view_password",
   "earnings.view",
   "announcements.manage",
+  "player_rewards.manage",
   ...SITE_PERMISSION_KEYS,
 ];
 
