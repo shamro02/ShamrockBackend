@@ -37,7 +37,7 @@ async function buildMatch(query: Request["query"], staff: Staff): Promise<Record
     else conditions.push({ vendorId: new Types.ObjectId(query.vendorId) });
   }
 
-  if (query.type === "add" || query.type === "redeem") conditions.push({ type: query.type });
+  if (query.type === "add" || query.type === "redeem" || query.type === "starting") conditions.push({ type: query.type });
 
   const from = parseDate(query.from);
   const to = parseDate(query.to);
@@ -100,7 +100,8 @@ export async function getTransactions(req: Request, res: Response): Promise<void
       {
         $group: {
           _id: null,
-          added: { $sum: { $cond: [{ $eq: ["$type", "add"] }, "$amount", 0] } },
+          // a starting balance is money added too
+          added: { $sum: { $cond: [{ $in: ["$type", ["add", "starting"]] }, "$amount", 0] } },
           redeemed: { $sum: { $cond: [{ $eq: ["$type", "redeem"] }, "$amount", 0] } },
         },
       },
@@ -148,7 +149,7 @@ export async function exportTransactions(req: Request, res: Response): Promise<v
       csvText(r.vendor ?? ""),
       csvText(r.player),
       csvText(r.playerFullName ?? ""),
-      r.type === "add" ? "Add" : "Redeem",
+      r.type === "add" ? "Add" : r.type === "starting" ? "Starting balance" : "Redeem",
       r.amount.toFixed(2),
       money(r.playerBalanceBefore),
       money(r.playerBalanceAfter),

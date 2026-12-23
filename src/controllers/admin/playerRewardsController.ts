@@ -1,6 +1,6 @@
 import { Request, Response } from "express";
 import { Types } from "mongoose";
-import { PlayerReward } from "../../models/PlayerReward";
+import { PlayerReward, type IRewardSegment } from "../../models/PlayerReward";
 import { User } from "../../models/User";
 import { REWARD_GAMES } from "../../services/playerRewards";
 import { recoveriesOf, RECOVERY_IDLE_DAYS, RECOVERY_RTP_PERCENT } from "../../services/playerRecovery";
@@ -45,6 +45,7 @@ export async function listRewardPools(req: Request, res: Response): Promise<void
  */
 
 const MAX_REWARD = 100_000;
+const MAX_SEGMENTS = 10;
 const cents = (n: number) => Math.round(n * 100) / 100;
 
 function toRow(r: {
@@ -60,6 +61,9 @@ function toRow(r: {
   claimedAt: Date | null;
   paidAt: Date | null;
   cancelledAt: Date | null;
+  segments?: IRewardSegment[];
+  segment?: number;
+  recoverLeft?: number;
 }, recovering: Map<string, number> = new Map()) {
   const user = r.userId as { _id: unknown; username?: string } | null;
   return {
@@ -71,6 +75,17 @@ function toRow(r: {
     /** What the player still has to lose back right now (all their rewards together), or 0. */
     recoveryLeft: user ? recovering.get(String(user._id)) ?? 0 : 0,
     paid: r.paid,
+    /** A reward in segments (empty: a plain one), the one being given (0-based), and what the player
+     * still has to lose back before the next one starts (0: not losing back now). */
+    segments: (r.segments ?? []).map((s) => ({
+      amount: s.amount,
+      boostRtp: s.boostRtp,
+      freeSpinsPercent: s.freeSpinsPercent,
+      getBack: s.getBack,
+      recoveryRtp: s.recoveryRtp,
+    })),
+    segment: r.segment ?? 0,
+    segmentRecoverLeft: r.recoverLeft ?? 0,
     note: r.note,
     status: r.status,
     gameId: r.gameId,
@@ -141,7 +156,40 @@ export async function createPlayerReward(req: Request, res: Response): Promise<v
     res.status(400).json({ error: "Pick a player" });
     return;
   }
-  if (!Number.isFinite(amount) || amount < 0.01 || amount > MAX_REWARD) {
+  // a reward in segments (2 or more): `amount` / `boostRtp` / `freeSpinsPercent` come from them
+  const rawSegments = req.body?.segments;
+  let segments: IRewardSegment[] = [];
+  if (Array.isArray(rawSegments) && rawSegments.length > 1) {
+    if (rawSegments.length > MAX_SEGMENTS) {
+      res.status(400).json({ error: `At most ${MAX_SEGMENTS} segments` });
+      return;
+    }
+    for (let i = 0; i < rawSegments.length; i++) {
+      const s = rawSegments[i] ?? {};
+      const last = i === rawSegments.length - 1;
+      const segAmount = cents(Number(s.amount));
+      const segBoost = s.boostRtp === undefined || s.boostRtp === "" ? DEFAULT_BOOST_RTP : Math.round(Number(s.boostRtp) * 10) / 10;
+      const segFs = s.freeSpinsPercent === undefined || s.freeSpinsPercent === "" ? DEFAULT_FREE_SPINS_PERCENT : Math.round(Number(s.freeSpinsPercent));
+      const segGetBack = last || s.getBack === undefined || s.getBack === null || s.getBack === "" ? 0 : cents(Number(s.getBack));
+      const segRecRtp = s.recoveryRtp === undefined || s.recoveryRtp === "" ? RECOVERY_RTP_PERCENT : Math.round(Number(s.recoveryRtp));
+      const name = `Segment ${i + 1}`;
+      if (!Number.isFinite(segAmount) || segAmount < 0.01) return void res.status(400).json({ error: `${name}: amount must be at least 0.01` });
+      if (!Number.isFinite(segBoost) || segBoost <= 100 || segBoost > 500) return void res.status(400).json({ error: `${name}: speed must be above 100% (up to 500%)` });
+      if (!Number.isFinite(segFs) || segFs < 0 || segFs > 100) return void res.status(400).json({ error: `${name}: free spins % must be from 0 to 100` });
+      if (!Number.isFinite(segGetBack) || segGetBack < 0 || segGetBack > segAmount) return void res.status(400).json({ error: `${name}: get back must be from 0 up to its amount` });
+      if (!Number.isFinite(segRecRtp) || segRecRtp < 1 || segRecRtp > 99) return void res.status(400).json({ error: `${name}: get back RTP must be from 1 to 99%` });
+      segments.push({ amount: segAmount, boostRtp: segBoost, freeSpinsPercent: segFs, getBack: segGetBack, recoveryRtp: segRecRtp });
+    }
+  }
+  if (segments.length > 1) {
+    const total = cents(segments.reduce((t, s) => t + s.amount, 0));
+    if (total > MAX_REWARD) return void res.status(400).json({ error: `The segments add up to more than ${MAX_REWARD.toLocaleString()}` });
+    if (keep !== null && keep > total) return void res.status(400).json({ error: "Amount to recover must be from 0 up to the reward" });
+    if (getBack !== null && getBack > total) return void res.status(400).json({ error: "Amount to recover must be from 0 up to the reward" });
+  } else {
+    segments = [];
+  }
+  if (segments.length === 0 && (!Number.isFinite(amount) || amount < 0.01 || amount > MAX_REWARD)) {
     res.status(400).json({ error: `Amount must be between 0.01 and ${MAX_REWARD.toLocaleString()}` });
     return;
   }
@@ -155,14 +203,19 @@ export async function createPlayerReward(req: Request, res: Response): Promise<v
     res.status(404).json({ error: "Player not found" });
     return;
   }
+  const total = segments.length ? cents(segments.reduce((t, s) => t + s.amount, 0)) : amount;
+  // the amount to recover at the end is of the whole reward
+  const finalKeep = getBack !== null ? cents(total - getBack) : keep;
   const reward = await PlayerReward.create({
     userId: player._id,
     vendorId: player.vendorId ?? null,
-    amount,
-    boostRtp,
-    freeSpinsPercent,
+    amount: total,
+    boostRtp: segments.length ? segments[0].boostRtp : boostRtp,
+    freeSpinsPercent: segments.length ? segments[0].freeSpinsPercent : freeSpinsPercent,
+    segments,
+    segment: 0,
     // keeping it all = nothing to lose back
-    keepAmount: keep !== null && keep < amount ? keep : null,
+    keepAmount: finalKeep !== null && finalKeep < total ? finalKeep : null,
     note: typeof note === "string" && note.trim() ? note.trim() : null,
     createdBy: req.userId,
   });

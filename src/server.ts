@@ -8,7 +8,7 @@ import { startFastSpinSaving, startRoundSweeper, warmConfigs } from "./services/
 import { playEngines } from "./games/shared/playRoutes";
 import { startJackpotScheduler } from "./services/jackpot";
 import { backfillSpinVendors } from "./services/vendorBackfill";
-import { backfillTransactions, migrateJackpotRecordsPermission, migrateTransactionsPermission } from "./services/transactions";
+import { backfillStartingBalances, backfillTransactions, migrateJackpotRecordsPermission, migrateTransactionsPermission } from "./services/transactions";
 
 async function main() {
   await connectDb();
@@ -20,7 +20,11 @@ async function main() {
   // Old spins get their player's Vendor (Vendor Pools) — in the background, never blocks startup.
   backfillSpinVendors().catch((err) => console.error("[vendor backfill] failed", err));
   // Transactions Report: old Add balance / Redeem rows, and the renamed permission — in the background.
-  backfillTransactions().catch((err) => console.error("[transactions backfill] failed", err));
+  // ...then the starting balances (after the first, so an empty collection is still filled by it)
+  backfillTransactions()
+    .catch((err) => console.error("[transactions backfill] failed", err))
+    .then(() => backfillStartingBalances())
+    .catch((err) => console.error("[starting balances backfill] failed", err));
   migrateTransactionsPermission().catch((err) => console.error("[transactions permission] failed", err));
   // Jackpot Record: existing vendors / distributors get the new view permission — once
   migrateJackpotRecordsPermission().catch((err) => console.error("[jackpot records permission] failed", err));

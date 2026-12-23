@@ -7,7 +7,9 @@ import { Schema, model, Document, Types } from "mongoose";
  * before this existed were rebuilt once from BalanceAdjustment + VendorBalanceEntry
  * (services/transactions.ts).
  */
-export type TransactionType = "add" | "redeem";
+/** "starting" = the starting balance a new player was created with: money the vendor paid out, so it
+ * counts as added (Total added) — shown as "Starting balance". */
+export type TransactionType = "add" | "redeem" | "starting";
 
 export interface ITransaction extends Document {
   type: TransactionType;
@@ -33,7 +35,7 @@ export interface ITransaction extends Document {
 }
 
 const transactionSchema = new Schema<ITransaction>({
-  type: { type: String, enum: ["add", "redeem"], required: true },
+  type: { type: String, enum: ["add", "redeem", "starting"], required: true },
   amount: { type: Number, required: true },
   playerId: { type: Schema.Types.ObjectId, ref: "User", required: true },
   vendorId: { type: Schema.Types.ObjectId, ref: "User", default: null },
