@@ -62,6 +62,63 @@ export async function backfillTransactions(): Promise<void> {
   console.log(`[transactions] backfilled ${rows.length} transactions`);
 }
 
+/**
+ * Starting balances given before they were in the Transactions Report: one "starting" row each, rebuilt
+ * from the player's record (BalanceAdjustment starting_balance) and the vendor's record of the same
+ * money (VendorBalanceEntry to_player — same player and amount, nearest in time). Runs in the
+ * background at every startup and only adds what's missing (one row per adjustment), so it's cheap
+ * once done and safe to run again.
+ */
+export async function backfillStartingBalances(): Promise<void> {
+  const adjustments = await BalanceAdjustment.find({ type: "starting_balance" }).sort({ createdAt: 1 }).lean();
+  if (adjustments.length === 0) return;
+  const done = new Set(
+    (await Transaction.find({ adjustmentId: { $in: adjustments.map((a) => a._id) } }).select("adjustmentId").lean()).map((t) => String(t.adjustmentId))
+  );
+  const missing = adjustments.filter((a) => !done.has(String(a._id)));
+  if (missing.length === 0) return;
+
+  const playerIds = [...new Set(missing.map((a) => String(a.userId)))];
+  const players = await User.find({ _id: { $in: playerIds } }).select("vendorId").lean();
+  const vendorOf = new Map(players.map((p) => [String(p._id), p.vendorId ?? null]));
+  const entries = await VendorBalanceEntry.find({ type: "to_player", playerId: { $in: playerIds } }).sort({ createdAt: 1 }).lean();
+  const used = new Set<string>();
+
+  const rows = missing.map((a) => {
+    const amount = Math.abs(a.delta);
+    const t = a.createdAt.getTime();
+    let match: (typeof entries)[number] | null = null;
+    for (const e of entries) {
+      if (used.has(String(e._id)) || String(e.playerId) !== String(a.userId)) continue;
+      if (Math.abs(Math.abs(e.delta) - amount) > 0.005) continue;
+      const gap = Math.abs(e.createdAt.getTime() - t);
+      if (gap <= MATCH_WINDOW_MS && (!match || gap < Math.abs(match.createdAt.getTime() - t))) match = e;
+    }
+    if (match) used.add(String(match._id));
+    return {
+      type: "starting",
+      amount,
+      playerId: a.userId,
+      vendorId: match?.vendorId ?? vendorOf.get(String(a.userId)) ?? null,
+      playerBalanceBefore: a.previousBalance,
+      playerBalanceAfter: a.newBalance,
+      vendorBalanceBefore: match?.previousBalance ?? null,
+      vendorBalanceAfter: match?.newBalance ?? null,
+      createdBy: a.createdBy,
+      playerUsername: a.username ?? match?.playerUsername ?? null,
+      vendorUsername: match?.vendorUsername ?? null,
+      createdByUsername: a.createdByUsername ?? null,
+      adjustmentId: a._id,
+      createdAt: a.createdAt,
+    };
+  });
+  await Transaction.insertMany(rows, { ordered: false }).catch((err) => {
+    // another instance got there first (duplicate adjustmentId): fine
+    if (err?.code !== 11000 && !err?.writeErrors) throw err;
+  });
+  console.log(`[transactions] backfilled ${rows.length} starting balances`);
+}
+
 /** The "Balance Report" permission became "Transactions Report": accounts that had it keep it. */
 export async function migrateTransactionsPermission(): Promise<void> {
   const res = await User.updateMany({ permissions: "balance_report.view" }, [

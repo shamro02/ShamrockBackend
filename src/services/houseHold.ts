@@ -7,7 +7,7 @@ import { VendorRtpConfig } from "../models/VendorRtpConfig";
 import { FishSession } from "../models/FishSession";
 import { FishGameConfig } from "../models/FishGameConfig";
 import { playerVendorId } from "./vendorAccess";
-import { noteRecoverySpin, recoveryLeft, RECOVERY_RTP_PERCENT } from "./playerRecovery";
+import { noteRecoverySpin, recoveryOf } from "./playerRecovery";
 import { activeBoost, countBoostSpin, type ActiveBoost, BOOST_LOSS_PERCENT, BOOST_OVERSHOOT_X } from "./rewardBoost";
 import { NON_SLOT_GAMES } from "./jackpot";
 import { isKenoGame, kenoTargetOf, rtpConfigIdOf } from "./kenoRtp";
@@ -538,20 +538,22 @@ export interface PlaySnapshot {
 
 export async function playSnapshot(userId: string, gameId: string): Promise<PlaySnapshot> {
   const vendorId = await playerVendorId(userId);
-  const [doc, rtpPercent, left, boosting] = await Promise.all([
+  const [doc, rtpPercent, recovering, boosting] = await Promise.all([
     holdDoc(vendorId),
     holdRtpPercent(vendorId, gameId),
-    recoveryLeft(userId),
+    recoveryOf(userId),
     NON_SLOT_GAMES.has(gameId) ? Promise.resolve(null) : activeBoost(userId),
   ]);
   const rules = holdRulesOf(doc);
   const payable = floorCents(Math.max(doc.payable, 0));
-  const recovery = left > 0 ? { left, rtpPercent: RECOVERY_RTP_PERCENT } : null;
+  // losing back an old reward, or a segment of a reward in segments (at that segment's RTP)
+  const recovery = recovering;
   // a reward being given: the game steers this player's spins toward it (ahead of everything else)
   const boost = boosting && boosting.left > 0
     ? {
         left: boosting.left,
-        amount: boosting.amount,
+        // a reward in segments: the current one's (the games size their rounds by it)
+        amount: boosting.segmentAmount,
         rtpPercent: boosting.rtpPercent,
         lossPercent: BOOST_LOSS_PERCENT,
         freeSpinsPercent: boosting.freeSpinsPercent,

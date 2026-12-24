@@ -226,7 +226,7 @@ export async function createUser(req: Request, res: Response): Promise<void> {
       }).catch((err) => console.error("Could not record the vendor balance for a starting balance", err));
     }
     // Not fatal: failing here would lose the one-time credentials in the response below.
-    await BalanceAdjustment.create({
+    const adjustment = await BalanceAdjustment.create({
       userId: user._id,
       previousBalance: 0,
       newBalance: balance,
@@ -235,7 +235,27 @@ export async function createUser(req: Request, res: Response): Promise<void> {
       type: "starting_balance",
       username,
       createdByUsername: admin?.username ?? null,
-    }).catch((err) => console.error("Could not record starting balance", err));
+    }).catch((err) => {
+      console.error("Could not record starting balance", err);
+      return null;
+    });
+    // Transactions Report: the starting balance is money added (shown as "Starting balance")
+    await Transaction.create({
+      type: "starting",
+      amount: balance,
+      playerId: user._id,
+      vendorId,
+      playerBalanceBefore: 0,
+      playerBalanceAfter: balance,
+      vendorBalanceBefore: startTake?.previousBalance ?? null,
+      vendorBalanceAfter: startTake?.newBalance ?? null,
+      createdBy: req.userId,
+      playerUsername: username,
+      vendorUsername: startTake?.username ?? null,
+      createdByUsername: admin?.username ?? null,
+      adjustmentId: adjustment?._id ?? null,
+      createdAt: adjustment?.createdAt ?? new Date(),
+    }).catch((err) => console.error("Could not record a starting balance transaction", err));
   }
 
   res.status(201).json({

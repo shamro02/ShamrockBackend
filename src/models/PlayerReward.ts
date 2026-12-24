@@ -10,6 +10,28 @@ import { keyOfUserIdFilter, watchSchema } from "../services/fastSpinWatch";
  */
 export type PlayerRewardStatus = "pending" | "active" | "paid" | "cancelled";
 
+/** One part of a reward in segments (see IPlayerReward.segments). */
+export interface IRewardSegment {
+  amount: number;
+  boostRtp: number;
+  freeSpinsPercent: number;
+  /** Lost back by the player after this segment, before the next one (0: none; the last: always 0). */
+  getBack: number;
+  /** The RTP that player plays at while losing it back. */
+  recoveryRtp: number;
+}
+
+const rewardSegmentSchema = new Schema<IRewardSegment>(
+  {
+    amount: { type: Number, required: true },
+    boostRtp: { type: Number, required: true },
+    freeSpinsPercent: { type: Number, required: true },
+    getBack: { type: Number, required: true, default: 0 },
+    recoveryRtp: { type: Number, required: true, default: 50 },
+  },
+  { _id: false }
+);
+
 /**
  * A one-time reward the Super Admin gives a player: on the player's very next spin (in any game that
  * supports rewards) free spins land, and their symbol wins add up to exactly `amount` (money, not x
@@ -31,6 +53,20 @@ export interface IPlayerReward extends Document {
   boostRtp: number | null;
   /** A boost: how often (%) the wins it gives come as free-spins rounds (null: the default). */
   freeSpinsPercent: number | null;
+  /**
+   * A reward in segments (empty: one plain reward). Given in order: segment 1 pays its amount at its
+   * own speed; then that player loses back its `getBack` at `recoveryRtp` (services/playerRecovery.ts)
+   * — that money goes to the vendor's house hold pool — then segment 2 starts, and so on. `amount` is
+   * their total and `paid` counts across them; `boostRtp` / `freeSpinsPercent` are the current one's.
+   * The last segment has no getBack of its own (the reward's keepAmount still works as before).
+   */
+  segments: IRewardSegment[];
+  /** The segment being given (0-based). */
+  segment: number;
+  /** Still to lose back before the next segment starts (0: not losing back now). */
+  recoverLeft: number;
+  /** The RTP the player plays at while losing back (null: not now). */
+  recoverRtp: number | null;
   note: string | null;
   status: PlayerRewardStatus;
   /** The game that paid (or is paying) it. */
@@ -52,6 +88,10 @@ const playerRewardSchema = new Schema<IPlayerReward>(
     paid: { type: Number, required: true, default: 0 },
     boostRtp: { type: Number, default: null },
     freeSpinsPercent: { type: Number, default: null },
+    segments: { type: [rewardSegmentSchema], default: [] },
+    segment: { type: Number, required: true, default: 0 },
+    recoverLeft: { type: Number, required: true, default: 0 },
+    recoverRtp: { type: Number, default: null },
     note: { type: String, default: null, trim: true, maxlength: 200 },
     status: { type: String, enum: ["pending", "active", "paid", "cancelled"], required: true, default: "pending" },
     gameId: { type: String, default: null },

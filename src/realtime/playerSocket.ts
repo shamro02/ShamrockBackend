@@ -8,7 +8,7 @@ import { markActive } from "./presence";
 import { markInGame, markLeftGame } from "./inGame";
 import { addStreamClient, removeStreamClient, type StreamClient } from "./jackpotStream";
 import { onStreamOpened } from "../services/jackpot";
-import { listOverrides, lobbyBus } from "../controllers/lobbyController";
+import { lobbyBus, lobbyPayload } from "../controllers/lobbyController";
 import { publicSiteSwitches } from "../controllers/siteProtectionController";
 
 /**
@@ -162,10 +162,10 @@ function onConnect(socket: PlayerSocket): void {
     wireSignedIn(socket, userId);
   }
   // the public state, signed in or not
-  Promise.all([publicSiteSwitches(), listOverrides()]).then(
-    ([site, games]) => {
+  Promise.all([publicSiteSwitches(), lobbyPayload()]).then(
+    ([site, lobby]) => {
       socket.emit("site", site);
-      socket.emit("lobby", { games });
+      socket.emit("lobby", lobby);
     },
     (err) => console.error("[socket] first state failed", err)
   );
