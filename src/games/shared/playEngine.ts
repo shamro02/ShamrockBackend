@@ -1,5 +1,5 @@
 import type { RoundOffer } from "../../models/GameRound";
-import type { ReleaseBonus } from "./holdDraw";
+import type { MoreBonus, ReleaseBonus } from "./holdDraw";
 
 /** One spin of a round, for the spin history. */
 export interface SpinRow {
@@ -68,6 +68,8 @@ export interface PlayEngine<C = any, O = any, P = any> {
   /** The outcome starts the game's free-spins round (a Player Reward boost gives some of those). */
   isBonus?(outcome: O): boolean;
   releaseBonus?(config: C, bet: number): ReleaseBonus<O>;
+  /** Bonus rounds more often (games/shared/holdDraw.ts MoreBonus); null for this stake (e.g. a buy). */
+  moreBonus?(options: P): MoreBonus | null;
   build(outcome: O, bet: number, config: C, options: P): BuiltSpin;
 }
 

@@ -1,4 +1,5 @@
 import { secureRandom } from "../../utils/rng";
+import { MORE_BONUS } from "../shared/holdDraw";
 import { betLevelOf, StakeError, type PlayEngine, type RoundChoice } from "../shared/playEngine";
 import {
   BET_LEVELS,
@@ -62,16 +63,31 @@ function outcomeOf(spin: BaseSpin, plans: Plans | null, bet: number): Outcome {
   };
 }
 
-const planBoth = (config: FortuneLuckRtpConfig): Plans => ({
-  free: planFreeGame(config, secureRandom),
-  vault: planVaultLock(config, secureRandom),
-});
+/** A bonus won in normal play: each feature pays at least this × the bet (agreed 2026-12-24) — a
+ * feature planned below it is planned again (the best of PLAN_TRIES if none reaches it). */
+const NATURAL_MIN_X = MORE_BONUS.minX;
+const FORTUNE_MORE_BONUS = { ...MORE_BONUS, maxX: 40 };
+const PLAN_TRIES = 40;
+
+function atLeast<T extends { totalX: number }>(plan: () => T): T {
+  let best = plan();
+  for (let i = 0; i < PLAN_TRIES && best.totalX < NATURAL_MIN_X; i++) {
+    const next = plan();
+    if (next.totalX > best.totalX) best = next;
+  }
+  return best;
+}
+
+const planBoth = (config: FortuneLuckRtpConfig, withMinimum = false): Plans =>
+  withMinimum
+    ? { free: atLeast(() => planFreeGame(config, secureRandom)), vault: atLeast(() => planVaultLock(config, secureRandom)) }
+    : { free: planFreeGame(config, secureRandom), vault: planVaultLock(config, secureRandom) };
 const maxWin = (o: Outcome) => cents(o.win + Math.max(o.free, o.vault));
 
 function draw(config: FortuneLuckRtpConfig, bet: number, { buy }: Options): Outcome {
   if (!buy) {
     const spin = baseSpin(config, bet, secureRandom);
-    return outcomeOf(spin, spin.triggers ? planBoth(config) : null, bet);
+    return outcomeOf(spin, spin.triggers ? planBoth(config, true) : null, bet);
   }
   const spin = { ...baseSpin(config, bet, secureRandom, triggerBoard(config, secureRandom)), bonusGame: null };
   return outcomeOf(spin, planBoth(config), bet);
@@ -90,6 +106,9 @@ export const fortuneLuckEngine: PlayEngine<FortuneLuckRtpConfig, Outcome, Option
   draw,
   maxWin,
   isBonus: (o) => o.plans !== null,
+  // the Bonus Choice more often (holdDraw.ts MoreBonus) — not for a bought feature; up to 40x, as its
+  // bonus seldom pays under ~15x (the red coins that start it already pay)
+  moreBonus: (options) => (options.buy ? null : FORTUNE_MORE_BONUS),
   loss(config, bet, options) {
     if (options.buy) {
       // a bought feature always plays: the least one of many

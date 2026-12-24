@@ -36,6 +36,23 @@ export interface DrawContext {
   userId: string;
 }
 
+/**
+ * More bonus rounds (agreed 2026-12-24, for Zeus vs Hades, Fortune Luck and Top Dollar): now and then
+ * a losing spin becomes a real bonus round of the game instead, paying between `minX` and `maxX` × the
+ * bet — about one losing spin in `releaseEvery` while the Game Hold releases, one in `holdEvery`
+ * otherwise. Only when the pool can pay it (the spin's allowance), and never during a Player Reward
+ * boost or a recovery. Capped at `maxX` so they come often without big jumps in what's paid out.
+ */
+export interface MoreBonus {
+  releaseEvery: number;
+  holdEvery: number;
+  minX: number;
+  maxX: number;
+}
+export const MORE_BONUS: MoreBonus = { releaseEvery: 12, holdEvery: 40, minX: 3, maxX: 20 };
+/** Draws tried to find a real bonus round for MoreBonus. */
+const MORE_BONUS_DRAWS = 1500;
+
 /** While a hold is released, a share of the wins handed out can be the game's bonus. */
 export interface ReleaseBonus<R> {
   share: number;
@@ -119,9 +136,9 @@ export function drawSpin<R>(
   draw: () => R,
   winOf: (r: R) => number,
   loss: () => R,
-  opts: { isBonus?: (r: R) => boolean; releaseBonus?: ReleaseBonus<R> } = {}
+  opts: { isBonus?: (r: R) => boolean; releaseBonus?: ReleaseBonus<R>; moreBonus?: MoreBonus | null } = {}
 ): R {
-  const { isBonus, releaseBonus } = opts;
+  const { isBonus, releaseBonus, moreBonus } = opts;
   const { info, bet } = ctx;
   const s = statsOf(ctx);
   const allowance = spinAllowance(info, bet);
@@ -233,7 +250,30 @@ export function drawSpin<R>(
     return natural;
   };
 
-  let best = steer(next());
+  /** MoreBonus: this losing spin becomes a real bonus round (at least minX × the bet, within the
+   * allowance) — or null, and the spin goes on as usual. */
+  const extraBonus = (natural: { r: R; w: number }): { r: R; w: number } | null => {
+    if (!moreBonus || !isBonus || info.boost || info.recovery || natural.w > 0) return null;
+    const every = info.hold?.phase === "pay" ? moreBonus.releaseEvery : moreBonus.holdEvery;
+    if (!(every > 0) || rand() >= 1 / every) return null;
+    const min = moreBonus.minX * bet;
+    const cap = Math.min(allowance, moreBonus.maxX * bet);
+    if (cap < min) return null;
+    const ok = (w: number) => w >= min - 1e-9 && w <= cap + 1e-9;
+    // a game that can make its bonus for an amount (Top Dollar's offers) does; the others: a real round found by drawing
+    if (releaseBonus) {
+      const r = releaseBonus.make(cap);
+      if (r && ok(winOf(r))) return { r, w: winOf(r) };
+    }
+    for (let i = 0; i < MORE_BONUS_DRAWS; i++) {
+      const n = next();
+      if (ok(n.w) && isBonus(n.r)) return n;
+    }
+    return null;
+  };
+
+  const first = next();
+  let best = extraBonus(first) ?? steer(first);
   for (let i = 0; i < MAX_DRAWS && !fits(best.w); i++) {
     const n = next();
     if (n.w < best.w) best = n;

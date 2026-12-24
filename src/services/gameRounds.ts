@@ -634,6 +634,7 @@ function fastSpin(engine: PlayEngine, userId: string, id: string, body: Record<s
         ? drawSpin(ctx, () => engine.draw(config, bet, options), (o) => engine.maxWin(o), loss, {
             isBonus: engine.isBonus && ((o) => engine.isBonus!(o)),
             releaseBonus: engine.releaseBonus?.(config, bet),
+            moreBonus: engine.moreBonus?.(options) ?? null,
           })
         : loss();
     const built = engine.build(outcome, bet, config, options);
@@ -761,6 +762,7 @@ async function decide(
         ? drawSpin(ctx, () => engine.draw(config, bet, options), (o) => engine.maxWin(o), loss, {
             isBonus: engine.isBonus && ((o) => engine.isBonus!(o)),
             releaseBonus: engine.releaseBonus?.(config, bet),
+            moreBonus: engine.moreBonus?.(options) ?? null,
           })
         : loss();
     const built = engine.build(outcome, bet, config, options);

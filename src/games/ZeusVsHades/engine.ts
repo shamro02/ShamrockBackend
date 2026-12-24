@@ -1,6 +1,7 @@
 import { betLevelOf, StakeError } from "../shared/playEngine";
 import { createRoundEngine, type PlayedSpin } from "../shared/roundEngine";
 import { secureRandom } from "../../utils/rng";
+import { MORE_BONUS } from "../shared/holdDraw";
 import {
   BET_LEVELS,
   BUY_COST_X,
@@ -74,6 +75,10 @@ export const zeusVsHadesEngine = createRoundEngine({
     return { ...play(bet, options), cost: costOf(bet, options), bought: options.buy !== null };
   },
   winOf: (o) => o.win,
+  // free spins won in normal play (not bought ones): a Player Reward's free spins share, and more of
+  // them (holdDraw.ts MoreBonus)
+  startsRound: (o) => !o.bought && !!o.result.freeSpins,
+  moreBonus: (options) => (options.buy ? null : MORE_BONUS),
   loss(config, bet, options) {
     use(config);
     const { profile, buy } = options;

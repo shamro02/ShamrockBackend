@@ -1,5 +1,6 @@
 import { secureRandom as rand } from "../../utils/rng";
 import { drawOffer, makeDollarEngine, type PoolRow } from "../shared/dollarBonusEngine";
+import { MORE_BONUS } from "../shared/holdDraw";
 import { topDollarMeta } from "./meta";
 
 /**
@@ -33,7 +34,7 @@ function boardOffer(pool: PoolRow[], maxX = Infinity): number | null {
   return null;
 }
 
-export const topDollarEngine = makeDollarEngine({
+const dollarEngine = makeDollarEngine({
   gameId: topDollarMeta.id,
   tierVersion: 4,
   multiplier: X2,
@@ -68,3 +69,11 @@ export const topDollarEngine = makeDollarEngine({
     },
   }),
 });
+
+/** The DOLLAR bonus comes more often (holdDraw.ts MoreBonus) — its smallest offer, 5x doubled, is
+ * already above the 3x minimum. */
+export const topDollarEngine: typeof dollarEngine = {
+  ...dollarEngine,
+  isBonus: (o) => o.offersX !== null,
+  moreBonus: () => MORE_BONUS,
+};

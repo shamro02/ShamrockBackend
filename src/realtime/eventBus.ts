@@ -27,6 +27,8 @@ export interface SpinEvent {
    * name and filters by the Vendor. */
   fullName?: string | null;
   vendorId?: string | null;
+  /** The Vendor's username (null = no Vendor). */
+  vendor?: string | null;
 }
 
 export interface BalanceEvent {
@@ -51,14 +53,15 @@ eventBus.setMaxListeners(0);
 /** Players' full name and Vendor for the Live Feed, cached briefly so a spin doesn't cost a lookup
  * each time (a renamed / moved player shows the change within PLAYER_INFO_TTL_MS). */
 const PLAYER_INFO_TTL_MS = 60_000;
-type PlayerInfo = { fullName: string | null; vendorId: string | null };
+type PlayerInfo = { username?: string; fullName: string | null; vendorId: string | null; vendor: string | null };
 const playerInfo = new Map<string, PlayerInfo & { at: number }>();
 
 async function playerInfoOf(userId: string): Promise<PlayerInfo> {
   const hit = playerInfo.get(userId);
   if (hit && Date.now() - hit.at < PLAYER_INFO_TTL_MS) return hit;
-  const user = await User.findById(userId).select("fullName vendorId").lean();
-  const info: PlayerInfo = { fullName: user?.fullName ?? null, vendorId: user?.vendorId ? String(user.vendorId) : null };
+  const user = await User.findById(userId).select("username fullName vendorId").populate<{ vendorId: { _id: unknown; username: string } | null }>("vendorId", "username").lean();
+  const vendor = user?.vendorId && typeof user.vendorId === "object" ? user.vendorId : null;
+  const info: PlayerInfo = { username: user?.username, fullName: user?.fullName ?? null, vendorId: vendor ? String(vendor._id) : null, vendor: vendor?.username ?? null };
   if (playerInfo.size > 5000) playerInfo.clear();
   playerInfo.set(userId, { ...info, at: Date.now() });
   return info;
@@ -69,6 +72,26 @@ export function emitSpinEvent(payload: SpinEvent): void {
   const tier = payload.kind && payload.kind !== "spin" ? payload.tier : feedTier(payload.bet, payload.winAmount, payload.tier);
   const send = (info: Partial<PlayerInfo>) => eventBus.emit("spin", { kind: "spin", ...info, ...payload, tier });
   // a failed lookup still sends the event, just without the name / Vendor
+  playerInfoOf(payload.userId).then(send, () => send({}));
+}
+
+/** A player entered a game (exitedAt null) or left it — the Live Feed's game visits
+ * (services/gameVisits.ts). */
+export interface VisitEvent {
+  id: string;
+  userId: string;
+  gameId: string;
+  enteredAt: string;
+  exitedAt: string | null;
+  exitReason: string | null;
+  username?: string;
+  fullName?: string | null;
+  vendorId?: string | null;
+  vendor?: string | null;
+}
+
+export function emitVisitEvent(payload: VisitEvent): void {
+  const send = (info: Partial<PlayerInfo>) => eventBus.emit("visit", { ...info, ...payload });
   playerInfoOf(payload.userId).then(send, () => send({}));
 }
 

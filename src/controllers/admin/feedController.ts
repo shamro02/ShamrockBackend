@@ -4,6 +4,7 @@ import { FishSession } from "../../models/FishSession";
 import { JackpotHit } from "../../models/JackpotHit";
 import { JACKPOT_TIER_LABELS } from "../../models/JackpotState";
 import { User } from "../../models/User";
+import { GameVisit } from "../../models/GameVisit";
 import { mintSseTicket, consumeSseTicket } from "../../utils/sseTicket";
 import { eventBus } from "../../realtime/eventBus";
 import { registerSseClient } from "../../realtime/sse";
@@ -31,6 +32,9 @@ interface FeedRow {
   shots?: number;
   active?: boolean;
   jackpotLabel?: string;
+  /** The player's Vendor (its username; null = no Vendor). */
+  vendor: string | null;
+  vendorId: string | null;
 }
 
 const dateParam = (v: unknown): Date | null => {
@@ -39,26 +43,29 @@ const dateParam = (v: unknown): Date | null => {
   return Number.isNaN(d.getTime()) ? null : d;
 };
 
+/** The player's Vendor's username (populated through userId → vendorId). */
+/** The player's Vendor's id (populated through userId → vendorId). */
+const vendorIdOf = (u: unknown): string | null => {
+  const v = (u as { vendorId?: { _id?: unknown } | null } | null)?.vendorId;
+  return v && typeof v === "object" && v._id ? String(v._id) : null;
+};
+const vendorOf = (u: unknown): string | null => {
+  const v = (u as { vendorId?: { username?: string } | null } | null)?.vendorId;
+  return v && typeof v === "object" && typeof v.username === "string" ? v.username : null;
+};
+/** The player, with its Vendor's username (for the Vendor column). */
+const PLAYER_POPULATE = { path: "userId", select: "username fullName vendorId", populate: { path: "vendorId", select: "username" } };
+
 const userRef = (u: unknown): FeedRow["userId"] => {
   const user = u as { _id?: unknown; username?: string; fullName?: string | null } | null;
   return user && user._id ? { _id: String(user._id), username: user.username ?? "", fullName: user.fullName ?? null } : null;
 };
 
-/**
- * Live Feed history — every player for the admin, a Vendor's own players for a Vendor. Newest first,
- * merged from three sources: spins (SpinHistory), Fish Game visits (one row per visit, its running
- * totals) and jackpot payouts. Filters: gameId, username (matches the username or full name), from / to (dates); `before` (the oldest
- * row's time) loads the next older page ("Load more"). `hasMore` says whether older rows exist.
- */
-export async function getRecentSpins(req: Request, res: Response): Promise<void> {
+/** Which players the request may see and asked for: the staff's own players, the Super Admin's
+ * Vendor filter, the search (username or full name). Null = the search matches nobody. */
+async function feedScope(req: Request): Promise<Record<string, unknown> | null> {
   const staff = req.staff!;
-  const gameId = typeof req.query.gameId === "string" && req.query.gameId ? req.query.gameId : undefined;
   const username = typeof req.query.username === "string" ? req.query.username.trim() : "";
-  const limit = Math.min(MAX_LIMIT, Math.max(1, Number(req.query.limit) || DEFAULT_LIMIT));
-  const before = dateParam(req.query.before);
-  const from = dateParam(req.query.from);
-  const to = dateParam(req.query.to);
-
   const scope: Record<string, unknown> = { ...(await userIdScope(staff)) };
   // Super Admin: one Vendor's players only (or those without a Vendor)
   const byVendor = await vendorFilter(staff, req.query.vendorId);
@@ -72,11 +79,29 @@ export async function getRecentSpins(req: Request, res: Response): Promise<void>
       ...(byVendor ?? {}),
       $or: [{ username: { $regex: escaped, $options: "i" } }, { fullName: { $regex: escaped, $options: "i" } }],
     }).select("_id");
-    if (matchingUsers.length === 0) {
-      res.json({ spins: [], hasMore: false });
-      return;
-    }
+    if (matchingUsers.length === 0) return null;
     scope.userId = { $in: matchingUsers.map((u) => u._id) };
+  }
+  return scope;
+}
+
+/**
+ * Live Feed history — every player for the admin, a Vendor's own players for a Vendor. Newest first,
+ * merged from three sources: spins (SpinHistory), Fish Game visits (one row per visit, its running
+ * totals) and jackpot payouts. Filters: gameId, username (matches the username or full name), from / to (dates); `before` (the oldest
+ * row's time) loads the next older page ("Load more"). `hasMore` says whether older rows exist.
+ */
+export async function getRecentSpins(req: Request, res: Response): Promise<void> {
+  const gameId = typeof req.query.gameId === "string" && req.query.gameId ? req.query.gameId : undefined;
+  const limit = Math.min(MAX_LIMIT, Math.max(1, Number(req.query.limit) || DEFAULT_LIMIT));
+  const before = dateParam(req.query.before);
+  const from = dateParam(req.query.from);
+  const to = dateParam(req.query.to);
+
+  const scope = await feedScope(req);
+  if (!scope) {
+    res.json({ spins: [], hasMore: false });
+    return;
   }
 
   const time = (): Record<string, Date> | null => {
@@ -96,7 +121,7 @@ export async function getRecentSpins(req: Request, res: Response): Promise<void>
       ? SpinHistory.find({ ...scope, ...(gameId ? { gameId } : {}), ...(t ? { createdAt: t } : {}) })
           .sort({ createdAt: -1 })
           .limit(limit + 1)
-          .populate("userId", "username fullName")
+          .populate(PLAYER_POPULATE)
           .lean()
       : [],
     wantFish
@@ -104,14 +129,14 @@ export async function getRecentSpins(req: Request, res: Response): Promise<void>
           .sort({ lastActivityAt: -1 })
           .limit(limit + 1)
           .select("-species")
-          .populate("userId", "username fullName")
+          .populate(PLAYER_POPULATE)
           .lean()
       : [],
     wantJackpots
       ? JackpotHit.find({ ...scope, status: "paid", ...(gameId ? { gameId } : {}), ...(t ? { paidAt: t } : {}) })
           .sort({ paidAt: -1 })
           .limit(limit + 1)
-          .populate("userId", "username fullName")
+          .populate(PLAYER_POPULATE)
           .lean()
       : [],
   ]);
@@ -130,6 +155,8 @@ export async function getRecentSpins(req: Request, res: Response): Promise<void>
         createdAt: s.createdAt,
         kind: "spin",
         rewardId: s.rewardId ? String(s.rewardId) : null,
+        vendor: vendorOf(s.userId),
+        vendorId: vendorIdOf(s.userId),
       })
     ),
     ...fish.map(
@@ -149,6 +176,8 @@ export async function getRecentSpins(req: Request, res: Response): Promise<void>
         sessionId: String(f._id),
         shots: f.hits,
         active: f.status === "active",
+        vendor: vendorOf(f.userId),
+        vendorId: vendorIdOf(f.userId),
       })
     ),
     ...jackpots.map(
@@ -165,6 +194,8 @@ export async function getRecentSpins(req: Request, res: Response): Promise<void>
         kind: "jackpot",
         rewardId: null,
         jackpotLabel: JACKPOT_TIER_LABELS[j.tier],
+        vendor: vendorOf(j.userId),
+        vendorId: vendorIdOf(j.userId),
       })
     ),
   ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
@@ -209,6 +240,45 @@ export async function getSseTicket(req: Request, res: Response): Promise<void> {
   res.json({ ticket: mintSseTicket(req.userId as string) });
 }
 
+const MAX_VISITS = 3000;
+
+/**
+ * Live Feed game visits (services/gameVisits.ts): every visit that overlaps from…to — entered before
+ * `to` and still open or left after `from`. Same filters as the spins. Oldest first.
+ */
+export async function getGameVisits(req: Request, res: Response): Promise<void> {
+  const gameId = typeof req.query.gameId === "string" && req.query.gameId ? req.query.gameId : undefined;
+  const from = dateParam(req.query.from);
+  const to = dateParam(req.query.to);
+  const scope = await feedScope(req);
+  if (!scope) {
+    res.json({ visits: [] });
+    return;
+  }
+  const visits = await GameVisit.find({
+    ...scope,
+    ...(gameId ? { gameId } : {}),
+    ...(to ? { enteredAt: { $lte: to } } : {}),
+    ...(from ? { $or: [{ exitedAt: null }, { exitedAt: { $gte: from } }] } : {}),
+  })
+    .sort({ enteredAt: -1 })
+    .limit(MAX_VISITS)
+    .populate(PLAYER_POPULATE)
+    .lean();
+  res.json({
+    visits: visits.reverse().map((v) => ({
+      _id: String(v._id),
+      userId: userRef(v.userId),
+      gameId: v.gameId,
+      enteredAt: v.enteredAt,
+      exitedAt: v.exitedAt,
+      exitReason: v.exitReason,
+      vendor: vendorOf(v.userId),
+      vendorId: vendorIdOf(v.userId),
+    })),
+  });
+}
+
 export async function streamEvents(req: Request, res: Response): Promise<void> {
   const ticket = String(req.query.ticket ?? "");
   const claim = consumeSseTicket(ticket);
@@ -229,7 +299,7 @@ export async function streamEvents(req: Request, res: Response): Promise<void> {
   if (user.role === "admin") {
     // + "vendor": Vendor account changes (e.g. a new password) — the Super Admin only
     // + "staffBalance": every account's balance to give (the Super Admin sees them all)
-    registerSseClient(req, res, eventBus, ["spin", "balance", "presence", "vendor", "staffBalance"]);
+    registerSseClient(req, res, eventBus, ["spin", "balance", "presence", "vendor", "staffBalance", "visit"]);
     return;
   }
 
@@ -247,7 +317,7 @@ export async function streamEvents(req: Request, res: Response): Promise<void> {
   req.on("close", () => clearInterval(timer));
   // "staffBalance": only its own balance and those of the accounts directly under it
   const me = String(claim.userId);
-  registerSseClient(req, res, eventBus, ["spin", "balance", "presence", "staffBalance"], (payload) => {
+  registerSseClient(req, res, eventBus, ["spin", "balance", "presence", "staffBalance", "visit"], (payload) => {
     const p = payload as { userId?: string; accountId?: string; parentId?: string | null };
     if (p?.accountId) return p.accountId === me || p.parentId === me;
     return own.has(String(p?.userId));
