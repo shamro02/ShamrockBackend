@@ -211,7 +211,8 @@ export async function createComingSoon(req: Request, res: Response): Promise<voi
   const doc = await ComingSoonGame.create({
     slug,
     name,
-    category,
+    // checked above to be one of COMING_SOON_CATEGORIES (the cast keeps every mongoose version happy)
+    category: category as ComingSoonCategory,
     data: body,
     mime: webp ? "image/webp" : "image/jpeg",
     size: body.length,
