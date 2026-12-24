@@ -1,3 +1,4 @@
+import type { MoreBonus } from "./holdDraw";
 import type { BuiltSpin, PlayEngine, SpinRow, Stake } from "./playEngine";
 
 /**
@@ -22,6 +23,8 @@ export interface RoundEngineSpec<C, O, P> {
   winOf(outcome: O): number;
   /** The outcome starts the free-spins round (left out: the game has none). */
   startsRound?(outcome: O): boolean;
+  /** Bonus rounds more often (holdDraw.ts MoreBonus); null for this stake. */
+  moreBonus?(options: P): MoreBonus | null;
   /** A sure loss; without it one is found by drawing. */
   loss?(config: C, bet: number, options: P): O;
   /** The spins one after the other: the paid one, then the round's. */
@@ -40,6 +43,7 @@ export function createRoundEngine<C, O, P = unknown>(spec: RoundEngineSpec<C, O,
     draw: spec.draw,
     maxWin: spec.winOf,
     isBonus: spec.startsRound,
+    moreBonus: spec.moreBonus,
     loss(config, bet, options) {
       if (spec.loss) return spec.loss(config, bet, options);
       for (let i = 0; i < LOSS_DRAWS; i++) {

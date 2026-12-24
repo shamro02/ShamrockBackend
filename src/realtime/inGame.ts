@@ -1,4 +1,5 @@
 import { emitPresenceEvent } from "./eventBus";
+import { visitEntered, visitExited } from "../services/gameVisits";
 
 /**
  * Which players are inside a game right now. Every open game page (frontend GameAccessGate) sends
@@ -18,10 +19,15 @@ export function markInGame(userId: string, gameId: string): void {
   const prev = playing.get(userId);
   playing.set(userId, { gameId, at: Date.now() });
   if (!prev || prev.gameId !== gameId) emitPresenceEvent({ userId, online: true, inGame: gameId });
+  // the Live Feed's game visits (a repeat for the same game does nothing)
+  visitEntered(userId, gameId);
 }
 
 export function markLeftGame(userId: string): void {
-  if (playing.delete(userId)) emitPresenceEvent({ userId, online: true, inGame: null });
+  if (playing.delete(userId)) {
+    emitPresenceEvent({ userId, online: true, inGame: null });
+    visitExited(userId, "left");
+  }
 }
 
 /** The game the player is in right now, or null. */
@@ -30,6 +36,7 @@ export function inGameOf(userId: string): string | null {
   if (!entry) return null;
   if (Date.now() - entry.at > IN_GAME_TIMEOUT_MS) {
     playing.delete(userId);
+    visitExited(userId, "timeout", new Date(entry.at));
     return null;
   }
   return entry.gameId;
@@ -43,6 +50,8 @@ setInterval(() => {
     if (now - entry.at > IN_GAME_TIMEOUT_MS) {
       playing.delete(userId);
       emitPresenceEvent({ userId, online: true, inGame: null });
+      // out since its last heartbeat
+      visitExited(userId, "timeout", new Date(entry.at));
     }
   }
 }, SWEEP_INTERVAL_MS).unref();

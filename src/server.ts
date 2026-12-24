@@ -8,6 +8,7 @@ import { startFastSpinSaving, startRoundSweeper, warmConfigs } from "./services/
 import { playEngines } from "./games/shared/playRoutes";
 import { startJackpotScheduler } from "./services/jackpot";
 import { backfillSpinVendors } from "./services/vendorBackfill";
+import { closeOpenVisits } from "./services/gameVisits";
 import { backfillStartingBalances, backfillTransactions, migrateJackpotRecordsPermission, migrateTransactionsPermission } from "./services/transactions";
 
 async function main() {
@@ -32,6 +33,8 @@ async function main() {
   // the games' odds, fitted before the first spin (some take seconds: never while players wait)
   await warmConfigs(playEngines);
   const server = createServer(app);
+  // Live Feed game visits cut by the restart: closed before any page reconnects (they reopen)
+  await closeOpenVisits().catch((err) => console.error("[game visits] closing open visits failed", err));
   // one live connection per open page (balance, jackpot, lobby, maintenance…) — spins stay requests
   attachPlayerSocket(server);
   server.listen(env.port, () => {
