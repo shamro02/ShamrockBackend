@@ -10,7 +10,7 @@ import { playerVendorId } from "./vendorAccess";
 import { noteRecoverySpin, recoveryOf } from "./playerRecovery";
 import { activeBoost, countBoostSpin, type ActiveBoost, BOOST_LOSS_PERCENT, BOOST_OVERSHOOT_X } from "./rewardBoost";
 import { NON_SLOT_GAMES } from "./jackpot";
-import { isKenoGame, kenoTargetOf, rtpConfigIdOf } from "./kenoRtp";
+import { defaultTargetOf, isKenoGame, kenoTargetOf, rtpConfigIdOf } from "./kenoRtp";
 
 /**
  * Each Vendor has ONE house hold for all its games (models/VendorGameHold.ts, gameId ALL_GAMES):
@@ -59,7 +59,7 @@ export async function holdRtpPercent(vendorId: Types.ObjectId | null, gameId: st
     raw = typeof fish?.rtpPercent === "number" ? fish.rtpPercent : DEFAULT_HOLD_RTP_PERCENT;
   } else {
     const doc = own ?? (await ClientRtpConfig.findOne({ gameId: configId }).lean());
-    raw = isKenoGame(gameId) ? kenoTargetOf(doc, gameId) : targetOf(doc) ?? DEFAULT_HOLD_RTP_PERCENT;
+    raw = isKenoGame(gameId) ? kenoTargetOf(doc, gameId) : targetOf(doc) ?? defaultTargetOf(gameId) ?? DEFAULT_HOLD_RTP_PERCENT;
   }
   const value = Math.min(Math.max(raw, 0), 100);
   rtpCache.set(key, { value, expiresAt: Date.now() + RTP_CACHE_MS });

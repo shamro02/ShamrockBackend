@@ -8,7 +8,7 @@ import { VendorRtpConfig } from "../../models/VendorRtpConfig";
 import { FishGameConfig } from "../../models/FishGameConfig";
 import { DEFAULT_RTP_PERCENT } from "../../games/FishGame/config";
 import { invalidateVendorAccessCache } from "../../services/vendorAccess";
-import { isKenoGame, kenoTargetOf, rtpConfigIdOf } from "../../services/kenoRtp";
+import { defaultTargetOf, isKenoGame, kenoTargetOf, rtpConfigIdOf } from "../../services/kenoRtp";
 
 /**
  * Vendor → Vendor Pools (Super Admin only): each Vendor's own pool — what its players bet and won,
@@ -121,7 +121,7 @@ export async function getVendorPools(req: Request, res: Response): Promise<void>
       const doc = custom ? own.find((d) => d.gameId === "keno" && String(d.vendorId) === key) : shared.find((d) => d.gameId === "keno");
       return kenoTargetOf(doc, gameId);
     }
-    return (custom ? ownTarget.get(`${key}|${gameId}`) : sharedTarget.get(gameId)) ?? null;
+    return (custom ? ownTarget.get(`${key}|${gameId}`) : sharedTarget.get(gameId)) ?? defaultTargetOf(gameId) ?? null;
   };
 
   type GameRow = Sums & { gameId: string };
