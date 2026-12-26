@@ -9,7 +9,7 @@ import { rewardGetBack } from "./houseHold";
  * RECOVERY_RTP_PERCENT for that player — still random, with wins, but losing overall — until their
  * net losses since then (bets − wins, all games) reach it. Then they play normally again.
  * If the player doesn't play for RECOVERY_IDLE_DAYS it's dropped.
- * The games steer their draws toward the RTP (frontend games/shared/houseHold.ts; fish game: kill odds).
+ * The games steer their draws toward the RTP (frontend games/shared/houseHold.ts; Tiger Strike: kill odds).
  */
 
 /** The RTP a recovering player plays at. */

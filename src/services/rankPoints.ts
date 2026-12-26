@@ -5,7 +5,7 @@ import { PlayerRankDay } from "../models/PlayerRankDay";
  * The ranking's scoring rules — Rank Points (RP), earned from real play only. Every rule lives here,
  * so tuning the ranking is one file. Days / weeks / months are UTC (a week starts Monday 00:00 UTC).
  *
- *   Wagering      1 RP per $1 bet (spins + fish)                 capped at 500 RP per day
+ *   Wagering      1 RP per $1 bet (spins + Tiger Strike)         capped at 500 RP per day
  *   Multiplier    win ÷ bet ≥ 10× +20 · ≥ 50× +100 · ≥ 100× +300  only on bets ≥ $0.10
  *   Win tier      BIG WIN +10 · MEGA WIN +30 · JACKPOT +100
  *   Active day    +15 RP for every day the player played
@@ -131,11 +131,11 @@ export function recordRankSpin(s: {
   }).catch((err) => console.error("[rank] spin points failed", err));
 }
 
-/** A batch of fish shots (FishGame/sessions.ts) — wagering only. */
-export function recordRankFish(userId: Types.ObjectId | string, wagered: number, at = new Date()): void {
+/** A batch of Tiger Strike shots (TigerStrike/sessions.ts) — wagering only. */
+export function recordRankTigerStrike(userId: Types.ObjectId | string, wagered: number, at = new Date()): void {
   if (!(wagered > 0)) return;
   addToDay(userId, at, { wager: round2(wagered), wagerRp: wagered, played: true }).catch((err) =>
-    console.error("[rank] fish points failed", err)
+    console.error("[rank] Tiger Strike points failed", err)
   );
 }
 

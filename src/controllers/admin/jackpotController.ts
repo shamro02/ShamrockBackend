@@ -13,7 +13,7 @@ import {
   onJackpotAdminChange,
   wagerPerMinute, NON_SLOT_GAMES } from "../../services/jackpot";
 
-/** Fish Game isn't a spin-based game, so it can't take part in the pool. */
+/** Tiger Strike isn't a spin-based game, so it can't take part in the pool. */
 // the jackpot is for the slot games only (services/jackpot.ts NON_SLOT_GAMES)
 const EXCLUDED_POOL_GAMES = NON_SLOT_GAMES;
 const VALID_TIERS = new Set<string>(JACKPOT_TIERS);

@@ -2,11 +2,11 @@ import { Request, Response } from "express";
 import { Types } from "mongoose";
 import { User } from "../../models/User";
 import { SpinHistory } from "../../models/SpinHistory";
-import { FishSession } from "../../models/FishSession";
+import { TigerStrikeSession } from "../../models/TigerStrikeSession";
 import { ClientRtpConfig } from "../../models/ClientRtpConfig";
 import { VendorRtpConfig } from "../../models/VendorRtpConfig";
-import { FishGameConfig } from "../../models/FishGameConfig";
-import { DEFAULT_RTP_PERCENT } from "../../games/FishGame/config";
+import { TigerStrikeConfig } from "../../models/TigerStrikeConfig";
+import { DEFAULT_RTP_PERCENT } from "../../games/TigerStrike/config";
 import { invalidateVendorAccessCache } from "../../services/vendorAccess";
 import { defaultTargetOf, isKenoGame, kenoTargetOf, rtpConfigIdOf } from "../../services/kenoRtp";
 
@@ -14,7 +14,7 @@ import { defaultTargetOf, isKenoGame, kenoTargetOf, rtpConfigIdOf } from "../../
  * Vendor → Vendor Pools (Super Admin only): each Vendor's own pool — what its players bet and won,
  * the house's net and the real RTP so far — overall and per game, for a date range, next to the
  * RTP the Vendor is set to for each game (its own settings, or the shared ones). Spins carry the
- * Vendor the player was under when they played (SpinHistory.vendorId, FishSession.vendorId).
+ * Vendor the player was under when they played (SpinHistory.vendorId, TigerStrikeSession.vendorId).
  */
 
 type Range = "today" | "week" | "month" | "all";
@@ -70,9 +70,9 @@ export async function getVendorPools(req: Request, res: Response): Promise<void>
   const range = (["today", "week", "month", "all"].includes(String(req.query.range)) ? req.query.range : "today") as Range;
   const start = rangeStart(range);
   const spinMatch: Record<string, unknown> = start ? { createdAt: { $gte: start } } : {};
-  const fishMatch: Record<string, unknown> = start ? { startedAt: { $gte: start } } : {};
+  const tigerStrikeMatch: Record<string, unknown> = start ? { startedAt: { $gte: start } } : {};
 
-  const [vendors, spinRows, spinPlayers, fishRows, fishPlayers, shared, own, fishShared] = await Promise.all([
+  const [vendors, spinRows, spinPlayers, tigerStrikeRows, tigerStrikePlayers, shared, own, tigerStrikeShared] = await Promise.all([
     User.find({ role: "vendor" }).select("username fullName disabled deletedAt blockedGames").sort({ createdAt: -1 }).lean(),
     SpinHistory.aggregate<{ _id: { v: Types.ObjectId | null; g: string }; wagered: number; won: number; rewards: number; spins: number; players: Types.ObjectId[] }>([
       { $match: spinMatch },
@@ -91,8 +91,8 @@ export async function getVendorPools(req: Request, res: Response): Promise<void>
       { $match: spinMatch },
       { $group: { _id: { $ifNull: ["$vendorId", null] }, players: { $addToSet: "$userId" } } },
     ]).allowDiskUse(true),
-    FishSession.aggregate<{ _id: Types.ObjectId | null; wagered: number; won: number; spins: number; players: Types.ObjectId[] }>([
-      { $match: fishMatch },
+    TigerStrikeSession.aggregate<{ _id: Types.ObjectId | null; wagered: number; won: number; spins: number; players: Types.ObjectId[] }>([
+      { $match: tigerStrikeMatch },
       {
         $group: {
           _id: { $ifNull: ["$vendorId", null] },
@@ -103,17 +103,17 @@ export async function getVendorPools(req: Request, res: Response): Promise<void>
         },
       },
     ]),
-    FishSession.aggregate<{ _id: Types.ObjectId | null; players: Types.ObjectId[] }>([
-      { $match: fishMatch },
+    TigerStrikeSession.aggregate<{ _id: Types.ObjectId | null; players: Types.ObjectId[] }>([
+      { $match: tigerStrikeMatch },
       { $group: { _id: { $ifNull: ["$vendorId", null] }, players: { $addToSet: "$userId" } } },
     ]),
     ClientRtpConfig.find().select("gameId config altConfig useAlt").lean(),
     VendorRtpConfig.find().select("vendorId gameId config altConfig useAlt").lean(),
-    FishGameConfig.findOne({ gameId: "fish-game" }).select("rtpPercent").lean(),
+    TigerStrikeConfig.findOne({ gameId: "tiger-strike" }).select("rtpPercent").lean(),
   ]);
 
   const sharedTarget = new Map(shared.map((d) => [d.gameId, targetOf(d)]));
-  sharedTarget.set("fish-game", fishShared?.rtpPercent ?? DEFAULT_RTP_PERCENT);
+  sharedTarget.set("tiger-strike", tigerStrikeShared?.rtpPercent ?? DEFAULT_RTP_PERCENT);
   const ownTarget = new Map(own.map((d) => [`${d.vendorId}|${d.gameId}`, targetOf(d)]));
   /** The game's target RTP for a Vendor ("" = none) — each Keno game has its own in the config they share. */
   const targetFor = (key: string, gameId: string, custom: boolean): number | null => {
@@ -142,10 +142,10 @@ export async function getVendorPools(req: Request, res: Response): Promise<void>
   for (const r of spinRows) {
     gamesOf(keyOf(r._id.v)).set(r._id.g, { gameId: r._id.g, wagered: r.wagered, won: r.won, rewards: r.rewards, spins: r.spins, players: r.players.length });
   }
-  for (const r of fishRows) {
-    gamesOf(keyOf(r._id)).set("fish-game", { gameId: "fish-game", wagered: r.wagered, won: r.won, rewards: 0, spins: r.spins, players: r.players.length });
+  for (const r of tigerStrikeRows) {
+    gamesOf(keyOf(r._id)).set("tiger-strike", { gameId: "tiger-strike", wagered: r.wagered, won: r.won, rewards: 0, spins: r.spins, players: r.players.length });
   }
-  for (const r of [...spinPlayers, ...fishPlayers]) {
+  for (const r of [...spinPlayers, ...tigerStrikePlayers]) {
     const set = playersOf(keyOf(r._id));
     r.players.forEach((p) => set.add(String(p)));
   }

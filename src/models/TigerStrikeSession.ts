@@ -1,12 +1,12 @@
 import { Schema, model, Document, Types } from "mongoose";
 
-export type FishSessionStatus = "active" | "closed";
+export type TigerStrikeSessionStatus = "active" | "closed";
 /** exit = player left via the game UI; idle = the in-game "still playing?" countdown ran out;
  * timeout = server stopped hearing from the client (tab closed, crash, lost connection);
  * replaced = the player opened the game again elsewhere while this one was still open. */
-export type FishSessionCloseReason = "exit" | "idle" | "timeout" | "replaced";
+export type TigerStrikeSessionCloseReason = "exit" | "idle" | "timeout" | "replaced";
 
-export interface FishSpeciesTotals {
+export interface TigerStrikeSpeciesTotals {
   hits: number;
   kills: number;
   wagered: number;
@@ -14,17 +14,17 @@ export interface FishSpeciesTotals {
 }
 
 /**
- * One visit to the fish game — from entering to leaving. Replaces one-document-per-bullet: each
+ * One visit to Tiger Strike — from entering to leaving. Replaces one-document-per-bullet: each
  * batch of hits just $inc's these running totals, so the whole visit is a single document no
  * matter how many shots it has.
  */
-export interface IFishSession extends Document {
+export interface ITigerStrikeSession extends Document {
   userId: Types.ObjectId;
-  /** The player's Vendor when the visit started (null = none) — its pool and its fish settings. */
+  /** The player's Vendor when the visit started (null = none) — its pool and its Tiger Strike settings. */
   vendorId: Types.ObjectId | null;
   gameId: string;
-  status: FishSessionStatus;
-  closeReason: FishSessionCloseReason | null;
+  status: TigerStrikeSessionStatus;
+  closeReason: TigerStrikeSessionCloseReason | null;
   startBalance: number;
   endBalance: number | null;
   hits: number;
@@ -32,13 +32,13 @@ export interface IFishSession extends Document {
   wagered: number;
   won: number;
   /** speciesId -> running totals for that creature within this session. */
-  species: Record<string, FishSpeciesTotals>;
+  species: Record<string, TigerStrikeSpeciesTotals>;
   lastActivityAt: Date;
   startedAt: Date;
   endedAt: Date | null;
 }
 
-const fishSessionSchema = new Schema<IFishSession>({
+const tigerStrikeSessionSchema = new Schema<ITigerStrikeSession>({
   userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
   vendorId: { type: Schema.Types.ObjectId, ref: "User", default: undefined },
   gameId: { type: String, required: true },
@@ -56,8 +56,8 @@ const fishSessionSchema = new Schema<IFishSession>({
   endedAt: { type: Date, default: null },
 });
 
-fishSessionSchema.index({ userId: 1, status: 1 });
-fishSessionSchema.index({ vendorId: 1, startedAt: -1 });
-fishSessionSchema.index({ status: 1, lastActivityAt: 1 });
+tigerStrikeSessionSchema.index({ userId: 1, status: 1 });
+tigerStrikeSessionSchema.index({ vendorId: 1, startedAt: -1 });
+tigerStrikeSessionSchema.index({ status: 1, lastActivityAt: 1 });
 
-export const FishSession = model<IFishSession>("FishSession", fishSessionSchema);
+export const TigerStrikeSession = model<ITigerStrikeSession>("TigerStrikeSession", tigerStrikeSessionSchema);

@@ -578,7 +578,8 @@ export function playSpin(engine: PlayEngine, userId: string, body: Record<string
       const paid = await payRound(round, true);
       timer.step("balance moved");
       const rewardPaid = await payOldReward(round);
-      answer(spinAnswer({ ...round, balanceAfter: paid.balance }, rewardPaid));
+      const answered = spinAnswer({ ...round, balanceAfter: paid.balance }, rewardPaid);
+      answer(answered);
       timer.answered();
 
       for (const task of later) {
@@ -598,7 +599,7 @@ export function playSpin(engine: PlayEngine, userId: string, body: Record<string
       // the next spins can be fast ones (not after a bonus: it's still open)
       if (!round.bonus) {
         try {
-          await keepForFastSpins(engine, userId, { value: cents(paid.balance + rewardPaid), stamp: paidStamp });
+          await keepForFastSpins(engine, userId, { value: cents(paid.balance + rewardPaid), stamp: paidStamp }, { id, answer: answered });
           timer.step("kept for fast spins");
         } catch (err) {
           console.error("[game rounds] couldn't keep this player for fast spins", err);
@@ -612,7 +613,12 @@ export function playSpin(engine: PlayEngine, userId: string, body: Record<string
 // --- Fast spins (services/fastSpins.ts) ----------------------------------------------------------------
 
 /** After a spin played the normal way: keeps what this player's next spins of the game start from. */
-async function keepForFastSpins(engine: PlayEngine, userId: string, balance: { value: number; stamp: string | null }): Promise<void> {
+async function keepForFastSpins(
+  engine: PlayEngine,
+  userId: string,
+  balance: { value: number; stamp: string | null },
+  spin?: { id: string; answer: unknown }
+): Promise<void> {
   if (!noOldReward.has(userId)) return;
   const stamp = extrasStamp(userId);
   const vendorId = await playerVendorId(userId);
@@ -623,7 +629,7 @@ async function keepForFastSpins(engine: PlayEngine, userId: string, balance: { v
   ]);
   // a recovery or a boost steers each spin from the database: those players' spins stay the normal way
   if (left > 0 || (boost && boost.left > 0)) return;
-  await keepPlayer(userId, engine.gameId, balance, { vendorId, vendorKey: holdKeyOf(vendorId), rtpPercent, stamp });
+  await keepPlayer(userId, engine.gameId, balance, { vendorId, vendorKey: holdKeyOf(vendorId), rtpPercent, stamp }, spin);
 }
 
 const refreshingGames = new Set<string>();
@@ -688,7 +694,7 @@ function fastSpin(engine: PlayEngine, userId: string, id: string, body: Record<s
     const offers: RoundOffer[] | undefined = built.choices ?? built.offers;
     const reserved = offers ? Math.max(...offers.map((o) => o.amount)) : 0;
     const aside = cents(built.win + reserved);
-    if (!takeFromCopy(hold, snap, cost, aside)) continue;
+    if (!takeFromCopy(hold, snap, cost, aside, stake.sure)) continue;
     notePlayed(ctx, engine.maxWin(outcome));
 
     const round = newRound(engine, userId, id, snap, stake, built, offers, reserved, engine.carry?.(outcome));
@@ -817,7 +823,7 @@ async function decide(
     // during a boost a bonus is paid when it's taken (that money doesn't run out), so nothing's kept now
     const reserved = offers && !snap.boost ? Math.max(...offers.map((o) => o.amount)) : 0;
     const aside = cents(built.win + reserved);
-    if (!(await takeFromHold(snap, engine.gameId, userId, cost, aside, later))) continue;
+    if (!(await takeFromHold(snap, engine.gameId, userId, cost, aside, later, stake.sure))) continue;
     notePlayed(ctx, engine.maxWin(outcome));
 
     const round = newRound(engine, userId, id, snap, stake, built, offers, reserved, engine.carry?.(outcome));

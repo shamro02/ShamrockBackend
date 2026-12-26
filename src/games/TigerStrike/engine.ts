@@ -1,9 +1,9 @@
 import { secureRandomInt } from "../../utils/rng";
 import { Types } from "mongoose";
-import { FishGameConfig } from "../../models/FishGameConfig";
+import { TigerStrikeConfig } from "../../models/TigerStrikeConfig";
 import { VendorRtpConfig } from "../../models/VendorRtpConfig";
-import { DEFAULT_RTP_PERCENT, FISH_SPECIES } from "./config";
-import { fishGameMeta } from "./meta";
+import { DEFAULT_RTP_PERCENT, TIGER_STRIKE_SPECIES } from "./config";
+import { tigerStrikeMeta } from "./meta";
 
 export interface ResolvedSpecies {
   id: string;
@@ -12,53 +12,53 @@ export interface ResolvedSpecies {
   defaultMultiplier: number;
 }
 
-export interface ResolvedFishConfig {
+export interface ResolvedTigerStrikeConfig {
   rtpPercent: number;
   species: ResolvedSpecies[];
 }
 
 const CONFIG_CACHE_MS = 5000;
 /** Keyed by Vendor id ("" = the shared settings). */
-const cachedConfig = new Map<string, { value: ResolvedFishConfig; expiresAt: number }>();
+const cachedConfig = new Map<string, { value: ResolvedTigerStrikeConfig; expiresAt: number }>();
 
 /** Used on the hot path (every hit batch): skips the DB read if settings were loaded in the last
- * few seconds. Admin saves call invalidateFishConfigCache(), so on this server a change still
+ * few seconds. Admin saves call invalidateTigerStrikeConfigCache(), so on this server a change still
  * applies to the very next batch; other server instances pick it up within CONFIG_CACHE_MS. */
-export async function getCachedFishConfig(vendorId: Types.ObjectId | string | null = null): Promise<ResolvedFishConfig> {
+export async function getCachedTigerStrikeConfig(vendorId: Types.ObjectId | string | null = null): Promise<ResolvedTigerStrikeConfig> {
   const key = vendorId ? String(vendorId) : "";
   const hit = cachedConfig.get(key);
   if (hit && hit.expiresAt > Date.now()) return hit.value;
-  const value = await getFishConfig(vendorId);
+  const value = await loadTigerStrikeConfig(vendorId);
   cachedConfig.set(key, { value, expiresAt: Date.now() + CONFIG_CACHE_MS });
   return value;
 }
 
-export function invalidateFishConfigCache(): void {
+export function invalidateTigerStrikeConfigCache(): void {
   cachedConfig.clear();
 }
 
-/** The fish settings a Vendor's players get: the Vendor's own (stored as a VendorRtpConfig with
- * gameId "fish-game", config = { rtpPercent, speciesMultipliers }) when the admin gave it some,
+/** The Tiger Strike settings a Vendor's players get: the Vendor's own (stored as a VendorRtpConfig with
+ * gameId "tiger-strike", config = { rtpPercent, speciesMultipliers }) when the admin gave it some,
  * else the shared ones. */
-export async function getVendorOwnFishSettings(
+export async function getVendorOwnTigerStrikeSettings(
   vendorId: Types.ObjectId | string
 ): Promise<{ rtpPercent: number; speciesMultipliers: Record<string, number> } | null> {
-  const own = await VendorRtpConfig.findOne({ vendorId, gameId: fishGameMeta.id }).lean();
+  const own = await VendorRtpConfig.findOne({ vendorId, gameId: tigerStrikeMeta.id }).lean();
   const c = own?.config as { rtpPercent?: unknown; speciesMultipliers?: unknown } | null | undefined;
   if (!c || typeof c.rtpPercent !== "number") return null;
   return { rtpPercent: c.rtpPercent, speciesMultipliers: (c.speciesMultipliers ?? {}) as Record<string, number> };
 }
 
-/** Admin overrides merged over the FISH_SPECIES defaults, read fresh from the DB — the Vendor's own
+/** Admin overrides merged over the TIGER_STRIKE_SPECIES defaults, read fresh from the DB — the Vendor's own
  * settings when `vendorId` has some, else the shared ones. */
-export async function getFishConfig(vendorId: Types.ObjectId | string | null = null): Promise<ResolvedFishConfig> {
-  const own = vendorId ? await getVendorOwnFishSettings(vendorId) : null;
-  const doc = own ? null : await FishGameConfig.findOne({ gameId: fishGameMeta.id }).lean();
+export async function loadTigerStrikeConfig(vendorId: Types.ObjectId | string | null = null): Promise<ResolvedTigerStrikeConfig> {
+  const own = vendorId ? await getVendorOwnTigerStrikeSettings(vendorId) : null;
+  const doc = own ? null : await TigerStrikeConfig.findOne({ gameId: tigerStrikeMeta.id }).lean();
   const overrides = (own?.speciesMultipliers ?? doc?.speciesMultipliers ?? {}) as Record<string, number>;
 
   return {
     rtpPercent: own?.rtpPercent ?? doc?.rtpPercent ?? DEFAULT_RTP_PERCENT,
-    species: FISH_SPECIES.map((s) => ({
+    species: TIGER_STRIKE_SPECIES.map((s) => ({
       id: s.id,
       name: s.name,
       multiplier: overrides[s.id] ?? s.multiplier,

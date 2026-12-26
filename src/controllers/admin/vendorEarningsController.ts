@@ -2,7 +2,7 @@ import { Request, Response } from "express";
 import { Types } from "mongoose";
 import { User } from "../../models/User";
 import { SpinHistory } from "../../models/SpinHistory";
-import { FishSession } from "../../models/FishSession";
+import { TigerStrikeSession } from "../../models/TigerStrikeSession";
 import { holdPool, holdRulesOf, vendorHold } from "../../services/houseHold";
 
 /**
@@ -11,7 +11,7 @@ import { holdPool, holdRulesOf, vendorHold } from "../../services/houseHold";
  * rewards; positive = the house earned, negative = the Vendor's players are up) — for a date range,
  * with a per-game breakdown, next to each Vendor's house hold per game (services/houseHold.ts):
  * what its players can still win there. Spins carry the Vendor the player was under when they
- * played (SpinHistory.vendorId / FishSession.vendorId); players without a Vendor are one row too.
+ * played (SpinHistory.vendorId / TigerStrikeSession.vendorId); players without a Vendor are one row too.
  */
 
 type Range = "today" | "week" | "month" | "year" | "all";
@@ -49,9 +49,9 @@ export async function getVendorEarnings(req: Request, res: Response): Promise<vo
   const range = (["today", "week", "month", "year", "all"].includes(String(req.query.range)) ? req.query.range : "month") as Range;
   const start = rangeStart(range);
   const spinMatch: Record<string, unknown> = start ? { createdAt: { $gte: start } } : {};
-  const fishMatch: Record<string, unknown> = start ? { startedAt: { $gte: start } } : {};
+  const tigerStrikeMatch: Record<string, unknown> = start ? { startedAt: { $gte: start } } : {};
 
-  const [vendors, playerCounts, spinRows, spinPlayers, fishRows] = await Promise.all([
+  const [vendors, playerCounts, spinRows, spinPlayers, tigerStrikeRows] = await Promise.all([
     User.find({ role: "vendor", deletedAt: null }).select("username fullName vendorBalance disabled").sort({ createdAt: -1 }).lean(),
     User.aggregate<{ _id: Types.ObjectId | null; count: number }>([
       { $match: { role: "user", deletedAt: null } },
@@ -74,8 +74,8 @@ export async function getVendorEarnings(req: Request, res: Response): Promise<vo
       { $match: spinMatch },
       { $group: { _id: { $ifNull: ["$vendorId", null] }, players: { $addToSet: "$userId" } } },
     ]).allowDiskUse(true),
-    FishSession.aggregate<{ _id: Types.ObjectId | null; wagered: number; won: number; spins: number; players: Types.ObjectId[] }>([
-      { $match: fishMatch },
+    TigerStrikeSession.aggregate<{ _id: Types.ObjectId | null; wagered: number; won: number; spins: number; players: Types.ObjectId[] }>([
+      { $match: tigerStrikeMatch },
       {
         $group: {
           _id: { $ifNull: ["$vendorId", null] },
@@ -115,8 +115,8 @@ export async function getVendorEarnings(req: Request, res: Response): Promise<vo
   };
   for (const r of spinRows) add(keyOf(r._id.v), r._id.g, r);
   for (const r of spinPlayers) for (const p of r.players) activeOf(keyOf(r._id)).add(String(p));
-  for (const f of fishRows) {
-    add(keyOf(f._id), "fish-game", { wagered: f.wagered, won: f.won, rewards: 0, spins: f.spins });
+  for (const f of tigerStrikeRows) {
+    add(keyOf(f._id), "tiger-strike", { wagered: f.wagered, won: f.won, rewards: 0, spins: f.spins });
     for (const p of f.players) activeOf(keyOf(f._id)).add(String(p));
   }
   // Each Vendor's one house hold (all games): in Game Hold mode bets − wins, in normal play what's

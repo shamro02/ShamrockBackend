@@ -1,6 +1,6 @@
 import { Request, Response } from "express";
 import { SpinHistory } from "../../models/SpinHistory";
-import { FishSession } from "../../models/FishSession";
+import { TigerStrikeSession } from "../../models/TigerStrikeSession";
 import { JackpotHit } from "../../models/JackpotHit";
 import { JACKPOT_TIER_LABELS } from "../../models/JackpotState";
 import { User } from "../../models/User";
@@ -15,7 +15,7 @@ const MAX_LIMIT = 500;
 /** How often a Vendor's live stream re-reads which players are its own (new / moved players). */
 const VENDOR_REFRESH_MS = 30_000;
 
-/** One Live Feed row: a spin, a Fish Game visit (its totals) or a jackpot payout. */
+/** One Live Feed row: a spin, a Tiger Strike visit (its totals) or a jackpot payout. */
 interface FeedRow {
   _id: string;
   userId: { _id: string; username: string; fullName: string | null } | string | null;
@@ -26,7 +26,7 @@ interface FeedRow {
   forced: boolean;
   balanceAfter: number | null;
   createdAt: Date;
-  kind: "spin" | "fish" | "jackpot";
+  kind: "spin" | "tiger-strike" | "jackpot";
   rewardId: string | null;
   sessionId?: string;
   shots?: number;
@@ -87,7 +87,7 @@ async function feedScope(req: Request): Promise<Record<string, unknown> | null> 
 
 /**
  * Live Feed history — every player for the admin, a Vendor's own players for a Vendor. Newest first,
- * merged from three sources: spins (SpinHistory), Fish Game visits (one row per visit, its running
+ * merged from three sources: spins (SpinHistory), Tiger Strike visits (one row per visit, its running
  * totals) and jackpot payouts. Filters: gameId, username (matches the username or full name), from / to (dates); `before` (the oldest
  * row's time) loads the next older page ("Load more"). `hasMore` says whether older rows exist.
  */
@@ -112,11 +112,11 @@ export async function getRecentSpins(req: Request, res: Response): Promise<void>
     return Object.keys(t).length ? t : null;
   };
   const t = time();
-  const wantSpins = gameId !== "fish-game";
-  const wantFish = !gameId || gameId === "fish-game";
-  const wantJackpots = gameId !== "fish-game";
+  const wantSpins = gameId !== "tiger-strike";
+  const wantTigerStrike = !gameId || gameId === "tiger-strike";
+  const wantJackpots = gameId !== "tiger-strike";
 
-  const [spins, fish, jackpots] = await Promise.all([
+  const [spins, tigerStrike, jackpots] = await Promise.all([
     wantSpins
       ? SpinHistory.find({ ...scope, ...(gameId ? { gameId } : {}), ...(t ? { createdAt: t } : {}) })
           .sort({ createdAt: -1 })
@@ -124,8 +124,8 @@ export async function getRecentSpins(req: Request, res: Response): Promise<void>
           .populate(PLAYER_POPULATE)
           .lean()
       : [],
-    wantFish
-      ? FishSession.find({ ...scope, hits: { $gt: 0 }, ...(t ? { lastActivityAt: t } : {}) })
+    wantTigerStrike
+      ? TigerStrikeSession.find({ ...scope, hits: { $gt: 0 }, ...(t ? { lastActivityAt: t } : {}) })
           .sort({ lastActivityAt: -1 })
           .limit(limit + 1)
           .select("-species")
@@ -159,9 +159,9 @@ export async function getRecentSpins(req: Request, res: Response): Promise<void>
         vendorId: vendorIdOf(s.userId),
       })
     ),
-    ...fish.map(
+    ...tigerStrike.map(
       (f): FeedRow => ({
-        _id: `fish-${f._id}`,
+        _id: `tiger-strike-${f._id}`,
         userId: userRef(f.userId),
         gameId: f.gameId,
         betAmount: f.wagered,
@@ -171,7 +171,7 @@ export async function getRecentSpins(req: Request, res: Response): Promise<void>
         // A closed visit: the balance it ended on; an open one: where its shots have left it.
         balanceAfter: f.endBalance ?? Math.round((f.startBalance - f.wagered + f.won) * 100) / 100,
         createdAt: f.lastActivityAt,
-        kind: "fish",
+        kind: "tiger-strike",
         rewardId: null,
         sessionId: String(f._id),
         shots: f.hits,

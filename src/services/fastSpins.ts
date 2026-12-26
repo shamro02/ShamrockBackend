@@ -115,13 +115,15 @@ export const extrasStamp = (userId: string): string | null => watchStamp("extras
 /**
  * After a spin played the normal way: keeps the player's balance (as that spin left it) and how this game
  * plays for them, and reads their Vendor's hold if it isn't kept — each only if nothing else wrote it
- * since its stamp was taken.
+ * since its stamp was taken. `spin`: that spin's own answer (none when no spin was played), so the same id asked again (its answer was
+ * lost) gets it back from memory instead of a new draw.
  */
 export async function keepPlayer(
   userId: string,
   gameId: string,
   balance: { value: number; stamp: string | null },
-  game: { vendorId: Types.ObjectId | null; vendorKey: string; rtpPercent: number; stamp: string | null }
+  game: { vendorId: Types.ObjectId | null; vendorKey: string; rtpPercent: number; stamp: string | null },
+  spin?: { id: string; answer: unknown }
 ): Promise<void> {
   if (!FAST_SPINS_ON) return;
   if (!stampStillGood("balance", userId, balance.stamp)) return;
@@ -130,6 +132,7 @@ export async function keepPlayer(
     player = { balance: balance.value, games: player?.games ?? new Map(), answers: player?.answers ?? new Map() };
     players.set(userId, player);
   }
+  if (spin) keepAnswer(player, spin.id, spin.answer);
   if (!stampStillGood("extras", userId, game.stamp)) return;
   player.games.set(gameId, { vendorId: game.vendorId, vendorKey: game.vendorKey, rtpPercent: game.rtpPercent, at: Date.now() });
   if (holds.has(game.vendorKey)) return;

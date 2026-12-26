@@ -48,7 +48,7 @@ export const VENDOR_PERMISSION_KEYS = [
   "rtp_control.manage",
   "general_rtp.manage",
   "game_rtp.manage",
-  "fish_game.manage",
+  "tiger_strike.manage",
 ] as const;
 
 export type VendorPermission = (typeof VENDOR_PERMISSION_KEYS)[number];
@@ -92,7 +92,7 @@ export const SITE_PERMISSION_KEYS: VendorPermission[] = [
   "rtp_control.manage",
   "general_rtp.manage",
   "game_rtp.manage",
-  "fish_game.manage",
+  "tiger_strike.manage",
 ];
 
 /** Managing the accounts below: only distributors / sub-distributors (a vendor has none). */

@@ -20,7 +20,7 @@ import paytableRoutes from "./admin/paytable";
 import earningsRoutes from "./admin/earnings";
 import statsRoutes from "./admin/stats";
 import feedRoutes from "./admin/feed";
-import fishGameRoutes from "./admin/fishGame";
+import tigerStrikeRoutes from "./admin/tigerStrike";
 import { listJackpotRecords } from "../controllers/admin/jackpotRecordsController";
 import { adjustAccountBalance, getAccountBalance, getBalanceReport } from "../controllers/admin/staffBalanceController";
 import jackpotRoutes from "./admin/jackpot";
@@ -112,7 +112,7 @@ router.use("/game-settings", requireAccess("rtp_control.manage", "game_rtp.manag
 router.use("/paytable", requireAccess("rtp_control.manage", "game_rtp.manage"), paytableRoutes);
 router.use("/rtp-config", requireAccess("rtp_control.manage", "game_rtp.manage"), rtpConfigRoutes);
 router.use("/general-rtp", requireAccess("general_rtp.manage"), generalRtpRoutes);
-router.use("/fish-game", requireAccess("fish_game.manage"), fishGameRoutes);
+router.use("/tiger-strike", requireAccess("tiger_strike.manage"), tigerStrikeRoutes);
 router.use("/jackpot", requireAccess("jackpot.manage"), jackpotRoutes);
 router.use("/lobby", requireAccess("lobby_games.manage"), lobbyRoutes);
 // live feed: /spins/recent and the SSE ticket

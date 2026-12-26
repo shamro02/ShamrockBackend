@@ -13,12 +13,12 @@ export interface SpinEvent {
   /** Null when not known (a jackpot payout). */
   balanceAfter: number | null;
   createdAt: string;
-  /** spin (default) · fish = one Fish Game visit (its running totals, same sessionId each time) ·
+  /** spin (default) · tiger-strike = one Tiger Strike visit (its running totals, same sessionId each time) ·
    * jackpot = a jackpot payout. */
-  kind?: "spin" | "fish" | "jackpot";
+  kind?: "spin" | "tiger-strike" | "jackpot";
   /** A Player Reward's free spin. */
   rewardId?: string | null;
-  /** Fish: the visit, and shots fired so far (bet / winAmount are the visit's totals). */
+  /** Tiger Strike: the visit, and shots fired so far (bet / winAmount are the visit's totals). */
   sessionId?: string;
   shots?: number;
   /** Jackpot: the tier's name (e.g. "Mini"). */

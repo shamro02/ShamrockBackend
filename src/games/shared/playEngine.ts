@@ -35,6 +35,9 @@ export interface Stake<P = unknown> {
   bet: number;
   /** What the spin costs (a bought feature costs more than its bet). */
   cost: number;
+  /** The least it always pays (a bought bonus with a guaranteed minimum; less than its cost): paid even
+   * when the hold has nothing left. `loss` pays exactly this. */
+  sure?: number;
   /** The game's own options (Keno numbers, the god picked, …). */
   options?: P;
   /** Something only ONE round may win with (a jackpot hit that forces the bonus): asked for again, the

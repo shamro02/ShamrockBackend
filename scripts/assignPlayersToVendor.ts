@@ -7,7 +7,7 @@
  * Uses MONGODB_URI from .env. Admin and Vendor accounts are not touched. Players that already
  * belong to another Vendor are moved too (the script lists them first).
  *
- * Vendor Pools history: the past spins / fish visits of players who had NO Vendor (counted under
+ * Vendor Pools history: the past spins / Tiger Strike visits of players who had NO Vendor (counted under
  * "No vendor") move to this Vendor too. Past play of players who were under another Vendor stays in
  * that Vendor's pool — that's where it was played; only their future play counts here.
  */
@@ -15,7 +15,7 @@ import "dotenv/config";
 import mongoose from "mongoose";
 import { User } from "../src/models/User";
 import { SpinHistory } from "../src/models/SpinHistory";
-import { FishSession } from "../src/models/FishSession";
+import { TigerStrikeSession } from "../src/models/TigerStrikeSession";
 
 async function main() {
   const args = process.argv.slice(2);
@@ -51,20 +51,20 @@ async function main() {
   // History of the players who had no Vendor ("No vendor" in Vendor Pools) moves with them.
   const noVendorIds = toMove.filter((p) => !p.vendorId).map((p) => p._id);
   const historyFilter = { userId: { $in: noVendorIds }, $or: [{ vendorId: null }, { vendorId: { $exists: false } }] };
-  const [spinCount, fishCount] = await Promise.all([
+  const [spinCount, tigerStrikeCount] = await Promise.all([
     SpinHistory.countDocuments(historyFilter),
-    FishSession.countDocuments(historyFilter),
+    TigerStrikeSession.countDocuments(historyFilter),
   ]);
-  console.log(`History of the ${noVendorIds.length} player(s) with no vendor: ${spinCount} spin(s), ${fishCount} fish visit(s) go to this vendor's pool`);
+  console.log(`History of the ${noVendorIds.length} player(s) with no vendor: ${spinCount} spin(s), ${tigerStrikeCount} Tiger Strike visit(s) go to this vendor's pool`);
 
   if (!confirm) {
     console.log('\nDRY RUN — nothing changed. Add "--confirm" to do it.');
   } else if (toMove.length) {
     const result = await User.updateMany({ _id: { $in: toMove.map((p) => p._id) }, role: "user" }, { $set: { vendorId: vendor._id } });
     const spins = await SpinHistory.updateMany(historyFilter, { $set: { vendorId: vendor._id } });
-    const fish = await FishSession.updateMany(historyFilter, { $set: { vendorId: vendor._id } });
+    const tigerStrike = await TigerStrikeSession.updateMany(historyFilter, { $set: { vendorId: vendor._id } });
     console.log(`\nDone — ${result.modifiedCount} player(s) now belong to ${vendor.username}.`);
-    console.log(`Moved to its pool: ${spins.modifiedCount} spin(s), ${fish.modifiedCount} fish visit(s).`);
+    console.log(`Moved to its pool: ${spins.modifiedCount} spin(s), ${tigerStrike.modifiedCount} Tiger Strike visit(s).`);
   } else {
     console.log("\nNothing to do.");
   }

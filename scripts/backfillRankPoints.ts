@@ -1,6 +1,6 @@
 /**
  * Builds the ranking's Rank Points from EXISTING history, so the leaderboard isn't empty on launch:
- * every past spin (minus forced / reward spins), fish visit and daily bonus collect is scored with
+ * every past spin (minus forced / reward spins), Tiger Strike visit and daily bonus collect is scored with
  * the same rules as live play (services/rankPoints.ts), day by day.
  *
  *   npx ts-node scripts/backfillRankPoints.ts            — DRY RUN: counts only, changes nothing
@@ -8,12 +8,12 @@
  *
  * Uses MONGODB_URI from .env. Only the derived PlayerRankDay collection is written (it's emptied and
  * rebuilt) — spins, balances and players are only read. Safe to re-run; run it once after deploying.
- * Note: fish sessions count on the day they started.
+ * Note: Tiger Strike sessions count on the day they started.
  */
 import "dotenv/config";
 import mongoose, { Types } from "mongoose";
 import { SpinHistory } from "../src/models/SpinHistory";
-import { FishSession } from "../src/models/FishSession";
+import { TigerStrikeSession } from "../src/models/TigerStrikeSession";
 import { DailyBonusClaim } from "../src/models/DailyBonusClaim";
 import { PlayerRankDay } from "../src/models/PlayerRankDay";
 import { DAILY_BONUS_RP, DAILY_WAGER_RP_CAP, dayKey, spinBonusRp } from "../src/services/rankPoints";
@@ -50,9 +50,9 @@ async function main() {
     if (s.winAmount > 0) d.bestMultiplier = Math.max(d.bestMultiplier, Math.round((s.winAmount / s.betAmount) * 100) / 100);
   }
 
-  let fish = 0;
-  for await (const f of FishSession.find({ wagered: { $gt: 0 } }).select("userId wagered createdAt startedAt").lean().cursor()) {
-    fish++;
+  let tigerStrike = 0;
+  for await (const f of TigerStrikeSession.find({ wagered: { $gt: 0 } }).select("userId wagered createdAt startedAt").lean().cursor()) {
+    tigerStrike++;
     const at = ((f as { startedAt?: Date }).startedAt ?? (f as { createdAt?: Date }).createdAt ?? new Date()) as Date;
     const d = get(f.userId, at);
     d.wagerRp = Math.min(DAILY_WAGER_RP_CAP, d.wagerRp + (f.wagered ?? 0));
@@ -66,7 +66,7 @@ async function main() {
     get(b.userId, b.claimedAt).dailyRp += DAILY_BONUS_RP;
   }
 
-  console.log(`Scored: ${spins} spins, ${fish} fish visits, ${bonuses} daily bonuses → ${days.size} player-days`);
+  console.log(`Scored: ${spins} spins, ${tigerStrike} Tiger Strike visits, ${bonuses} daily bonuses → ${days.size} player-days`);
   if (!confirm) {
     console.log("DRY RUN — nothing changed. Add --confirm to rebuild PlayerRankDay.");
     return;

@@ -7,17 +7,17 @@
  *
  * Uses MONGODB_URI from .env (prints which database first).
  *
- * Deleted: spins, Fish Game visits, money added / removed history, jackpot payouts, player rewards,
+ * Deleted: spins, Tiger Strike visits, money added / removed history, jackpot payouts, player rewards,
  * forced outcomes, spin-report receipts, daily bonus claims. Reset: the jackpot pool's collected
  * amounts (its settings stay). Balance → 0: every account (players, vendors, admins).
  * Kept: every account (players, vendors, admins) and every setting (RTP tables, vendor RTP / games,
- * lobby, jackpot and fish settings).
+ * lobby, jackpot and Tiger Strike settings).
  */
 import "dotenv/config";
 import mongoose from "mongoose";
 import { User } from "../src/models/User";
 import { SpinHistory } from "../src/models/SpinHistory";
-import { FishSession } from "../src/models/FishSession";
+import { TigerStrikeSession } from "../src/models/TigerStrikeSession";
 import { BalanceAdjustment } from "../src/models/BalanceAdjustment";
 import { JackpotHit } from "../src/models/JackpotHit";
 import { JackpotState } from "../src/models/JackpotState";
@@ -34,7 +34,7 @@ async function main() {
 
   const history = [
     ["Spins", SpinHistory],
-    ["Fish Game visits", FishSession],
+    ["Tiger Strike visits", TigerStrikeSession],
     ["Money added / removed records", BalanceAdjustment],
     ["Jackpot hits / payouts", JackpotHit],
     ["Player rewards", PlayerReward],
@@ -67,7 +67,7 @@ async function main() {
   console.log(`Balance set to 0 on ${b.modifiedCount} account(s)`);
   await JackpotState.updateMany({}, { $set: { "balances.jackpot": 0, "balances.major": 0, "balances.minor": 0, "balances.mini": 0, "seedIn.jackpot": 0, "seedIn.major": 0, "seedIn.minor": 0, "seedIn.mini": 0 } });
   console.log("Jackpot pool collected amounts set to 0");
-  console.log("\nDone. Restart the backend so it drops anything it had cached (jackpot pool, open Fish visits).");
+  console.log("\nDone. Restart the backend so it drops anything it had cached (jackpot pool, open Tiger Strike visits).");
   await mongoose.disconnect();
 }
 
