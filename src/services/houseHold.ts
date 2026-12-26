@@ -264,6 +264,8 @@ export interface HoldCycle {
   phase: "collect" | "pay";
   /** The benchmark pool when this phase started (a release: after the house hold pool topped it up). */
   mark: number;
+  /** What's left of the Vendor Rewards in the benchmark pool (routes/admin/vendorRewards.ts). */
+  reward: number;
 }
 
 type SettingLike = { enabled?: boolean; stages?: HoldStage[] | null; rtpMin: number; rtpMax: number } | null | undefined;
@@ -312,7 +314,8 @@ export function phaseProgress(rules: GameHoldRules, c: HoldCycle, pool: number):
  *  - collect done → the release starts; a release bigger than the pool is topped up from the house
  *    hold pool (all of it, even below 0) — toHouse < 0;
  *  - release done → the segment's percent of what's left goes to the house hold pool, the rest
- *    carries into the next segment — toHouse ≥ 0.
+ *    carries into the next segment — toHouse ≥ 0. A Vendor Reward is what a release pays first; what's
+ *    left of it stays for the players: it always carries on, never to the house hold pool.
  * `next` is `c` itself when nothing moved.
  */
 export function nextCycle(rules: GameHoldRules, c: HoldCycle, pool: number, house = 0): { next: HoldCycle; toHouse: number } {
@@ -322,10 +325,11 @@ export function nextCycle(rules: GameHoldRules, c: HoldCycle, pool: number, hous
   if (c.phase === "collect") {
     // a release bigger than the pool: the house hold pool tops it up — it may go below 0
     const topUp = round4(Math.max(st.release - pool, 0));
-    return { next: { stage: c.stage, phase: "pay", mark: round4(pool + topUp) }, toHouse: -topUp };
+    return { next: { stage: c.stage, phase: "pay", mark: round4(pool + topUp), reward: c.reward }, toHouse: -topUp };
   }
-  const keep = round4((Math.max(pool, 0) * st.percent) / 100);
-  return { next: { stage: (c.stage + 1) % rules.stages.length, phase: "collect", mark: round4(pool - keep) }, toHouse: keep };
+  const reward = round4(Math.min(Math.max(c.reward - amount, 0), Math.max(pool, 0)));
+  const keep = round4(((Math.max(pool, 0) - reward) * st.percent) / 100);
+  return { next: { stage: (c.stage + 1) % rules.stages.length, phase: "collect", mark: round4(pool - keep), reward }, toHouse: keep };
 }
 
 /** The RTP % the games should play at right now. */
@@ -364,6 +368,7 @@ type CycleDoc = {
   holdStage?: number | null;
   holdMark?: number | null;
   vendorShareTaken?: number | null;
+  vendorRewardLeft?: number | null;
   phaseStartedAt?: Date | null;
   phaseWagered?: number | null;
   phaseWon?: number | null;
@@ -404,7 +409,7 @@ export function cycleOf(rules: GameHoldRules, doc: CycleDoc): HoldCycle {
   const st = doc.holdStage;
   const stage = typeof st === "number" && Number.isInteger(st) && st >= 0 && st < rules.stages.length ? st : 0;
   const mark = typeof doc.holdMark === "number" ? doc.holdMark : holdPool(doc);
-  return { stage, phase: doc.phase ?? "collect", mark };
+  return { stage, phase: doc.phase ?? "collect", mark, reward: Math.max(doc.vendorRewardLeft ?? 0, 0) };
 }
 
 /** Moves the stored cycle on while the benchmark pool has reached its amounts (only if nobody else
@@ -433,6 +438,7 @@ async function syncCycle(
           phase: next.phase,
           holdStage: next.stage,
           holdMark: next.mark,
+          ...(next.reward !== current.reward ? { vendorRewardLeft: next.reward } : {}),
           // a new phase starts here (or tracking starts for one already running)
           ...(newPhase ? { phaseStartedAt: new Date(), phaseWagered: doc.wagered, phaseWon: doc.won } : {}),
         },
@@ -452,6 +458,7 @@ async function syncCycle(
       phase: next.phase,
       holdStage: next.stage,
       holdMark: next.mark,
+      vendorRewardLeft: next.reward,
       vendorShareTaken: round4((doc.vendorShareTaken ?? 0) + toHouse),
       ...(newPhase ? { phaseStartedAt: new Date(), phaseWagered: doc.wagered, phaseWon: doc.won } : {}),
     };
@@ -519,6 +526,7 @@ export function holdCommit(info: HoldInfo, betAmount: number, winAmount: number)
     h.stage = next.stage;
     h.phase = next.phase;
     h.mark = next.mark;
+    h.reward = next.reward;
   }
   h.targetRtp = holdTargetRtp(h, h, h.pool);
 }
@@ -661,7 +669,7 @@ export type HoldCopy = CycleDoc & { vendorKey: string; payable: number; setting?
 /** Reads a Vendor's hold for a memory copy (null: it doesn't exist yet — the normal way creates it). */
 export async function readHoldCopy(vendorKey: string): Promise<HoldCopy | null> {
   return VendorGameHold.findOne({ vendorKey, gameId: ALL_GAMES })
-    .select("vendorKey payable wagered won phase holdStage holdMark vendorShareTaken phaseStartedAt phaseWagered phaseWon setting")
+    .select("vendorKey payable wagered won phase holdStage holdMark vendorShareTaken vendorRewardLeft phaseStartedAt phaseWagered phaseWon setting")
     .lean<HoldCopy>();
 }
 
@@ -800,6 +808,30 @@ export async function rewardGetBack(vendorId: Types.ObjectId | string | null, am
   const doc = await VendorGameHold.findOneAndUpdate(key, { $inc: { vendorShareTaken: add } }, { new: true }).lean();
   const rules = holdRulesOf(doc);
   if (rules && doc) await syncCycle(key, rules, doc);
+}
+
+/**
+ * A Vendor Reward (routes/admin/vendorRewards.ts): moves `amount` from the vendor's house hold pool (it may
+ * go below 0) to its benchmark pool, for its players to win. A release already running isn't changed
+ * by it (its mark moves up too): the reward plays from the next segments.
+ * null: the vendor isn't in Game Hold mode (nothing moved).
+ */
+export async function addVendorReward(vendorId: Types.ObjectId, amount: number): Promise<{ hold: number; housePool: number } | null> {
+  const add = round4(amount);
+  const key = { vendorKey: keyOf(vendorId), gameId: ALL_GAMES };
+  const before = await holdDoc(vendorId);
+  if (!holdRulesOf(before)) return null;
+  await syncHoldCycle(key.vendorKey); // the cycle has its mark before it's moved
+  const doc = await VendorGameHold.findOneAndUpdate(
+    { ...key, "setting.enabled": true, holdMark: { $type: "number" } },
+    { $inc: { vendorShareTaken: -add, holdMark: add, vendorRewardLeft: add, payable: add } },
+    { new: true }
+  ).lean();
+  const rules = holdRulesOf(doc);
+  if (!doc || !rules) return null;
+  const moved = { hold: holdPool(doc), housePool: houseHoldPool(doc) };
+  await syncCycle(key, rules, doc);
+  return moved;
 }
 
 /**

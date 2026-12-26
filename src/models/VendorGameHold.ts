@@ -34,6 +34,10 @@ export interface IVendorGameHold extends Document {
    * what's left after its release), less what topped up releases bigger than the benchmark pool.
    * Out of play. (Named from when it was the Vendor's pool.) */
   vendorShareTaken: number;
+  /** Game Hold mode: what's left of the Vendor Rewards (routes/admin/vendorRewards.ts) in the benchmark
+   * pool. Releases use it up first; until then it carries from segment to segment instead of going
+   * to the house hold pool. */
+  vendorRewardLeft?: number;
   /** Game Hold mode: when the current phase started, and the totals then (for the Hold Report). */
   phaseStartedAt: Date | null;
   phaseWagered: number | null;
@@ -71,6 +75,7 @@ const vendorGameHoldSchema = new Schema<IVendorGameHold>(
     holdMark: { type: Number, default: null },
     holdBase: { type: Number, default: null },
     vendorShareTaken: { type: Number, default: 0 },
+    vendorRewardLeft: { type: Number, default: 0 },
     phaseStartedAt: { type: Date, default: null },
     phaseWagered: { type: Number, default: null },
     phaseWon: { type: Number, default: null },

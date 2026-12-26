@@ -30,6 +30,7 @@ import generalRtpRoutes from "./admin/generalRtp";
 import withdrawalsRoutes from "./admin/withdrawals";
 import gameHoldRoutes from "./admin/gameHold";
 import holdReportRoutes from "./admin/holdReport";
+import vendorRewardsRoutes from "./admin/vendorRewards";
 
 /**
  * The dashboard API — the admin (everything) and Vendors (their own dashboard: only the features
@@ -94,6 +95,8 @@ router.get("/jackpot-records", requireAccess("jackpot_records.view"), asyncHandl
 // Game Hold: per game, normal play or collect-up-to-max / pay-back-down-to-min — Super Admin only
 router.use("/game-hold", requireAdminStaff, gameHoldRoutes);
 router.use("/hold-report", requireAdminStaff, holdReportRoutes);
+// Vendor Reward: house hold pool → benchmark pool, for a vendor's players to win — Super Admin only
+router.use("/vendor-rewards", requireAdminStaff, vendorRewardsRoutes);
 // Announcements: a Vendor manages its own (messages to its own players); the Super Admin views them
 router.get("/announcements", requireAccess("announcements.manage"), asyncHandler(listAnnouncements));
 router.post("/announcements", requireVendorAccess("announcements.manage"), asyncHandler(createAnnouncement));
