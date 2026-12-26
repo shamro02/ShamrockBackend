@@ -1,11 +1,11 @@
 import { Router, Request, Response, NextFunction } from "express";
 import { requireAuth } from "../../middleware/requireAuth";
 import { asyncHandler } from "../../utils/asyncHandler";
-import { FishSession, IFishSession } from "../../models/FishSession";
+import { TigerStrikeSession, ITigerStrikeSession } from "../../models/TigerStrikeSession";
 import { BET_LEVELS, MAX_HITS_PER_BATCH, SESSION_TIMEOUT_MS } from "./config";
-import { getFishConfig } from "./engine";
+import { loadTigerStrikeConfig } from "./engine";
 import { playerVendorId, tokenUserId } from "../../services/vendorAccess";
-import { fishGameMeta } from "./meta";
+import { tigerStrikeMeta } from "./meta";
 import {
   closeSession,
   getOwnActiveSession,
@@ -35,7 +35,7 @@ function handleSessionErrors(
   };
 }
 
-function sessionSummary(session: IFishSession) {
+function sessionSummary(session: ITigerStrikeSession) {
   return {
     sessionId: String(session._id),
     status: session.status,
@@ -54,11 +54,11 @@ function sessionSummary(session: IFishSession) {
 router.get(
   "/config",
   asyncHandler(async (req: Request, res: Response) => {
-    // Signed in: the multipliers of the player's Vendor (its own fish settings, or the shared ones).
+    // Signed in: the multipliers of the player's Vendor (its own Tiger Strike settings, or the shared ones).
     const userId = tokenUserId(req);
-    const config = await getFishConfig(userId ? await playerVendorId(userId) : null);
+    const config = await loadTigerStrikeConfig(userId ? await playerVendorId(userId) : null);
     res.json({
-      meta: fishGameMeta,
+      meta: tigerStrikeMeta,
       betLevels: BET_LEVELS,
       maxHitsPerBatch: MAX_HITS_PER_BATCH,
       sessionTimeoutMs: SESSION_TIMEOUT_MS,
@@ -112,14 +112,14 @@ router.post(
   asyncHandler(
     handleSessionErrors(async (req, res) => {
       const reason = req.body?.reason === "idle" ? "idle" : "exit";
-      let session: IFishSession;
+      let session: ITigerStrikeSession;
       try {
         session = await getOwnActiveSession(req.params.sessionId, req.userId as string);
         session = await closeSession(session, reason);
       } catch (err) {
         // Already closed (e.g. timed out while the laptop slept) — still return its summary.
         if (!(err instanceof SessionError) || err.status !== 409) throw err;
-        const closed = await FishSession.findOne({ _id: req.params.sessionId, userId: req.userId });
+        const closed = await TigerStrikeSession.findOne({ _id: req.params.sessionId, userId: req.userId });
         if (!closed) throw err;
         session = closed;
       }

@@ -55,7 +55,7 @@ export function countsAsActivity(req: Request): boolean {
  * refused one is dropped for good (frontEnd api/spinLogQueue.ts), so refusing it here would lose a
  * spin the player really played, and its balance change. Starting new play is still refused.
  *   - a slot spin's report: POST /api/games/<id>/spin-log
- *   - the Fish game's hits and the end of a visit: POST /api/games/fish-game/session/<id>/hits|end
+ *   - Tiger Strike's hits and the end of a visit: POST /api/games/tiger-strike/session/<id>/hits|end
  *   - a server-decided game's bonus offer being taken: POST /api/games/<id>/bonus/take
  *   - a jackpot win being claimed: POST /api/jackpot/claim
  */
@@ -64,7 +64,7 @@ export function settlesPastPlay(req: Request): boolean {
   const path = req.originalUrl.split("?")[0];
   return (
     /^\/api\/games\/[^/]+\/spin-log$/.test(path) ||
-    /^\/api\/games\/fish-game\/session\/[^/]+\/(hits|end)$/.test(path) ||
+    /^\/api\/games\/tiger-strike\/session\/[^/]+\/(hits|end)$/.test(path) ||
     /^\/api\/games\/[^/]+\/bonus\/take$/.test(path) ||
     path === "/api/jackpot/claim"
   );

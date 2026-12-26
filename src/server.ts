@@ -3,16 +3,19 @@ import { createApp } from "./app";
 import { attachPlayerSocket } from "./realtime/playerSocket";
 import { connectDb } from "./config/db";
 import { env } from "./config/env";
-import { startSessionSweeper } from "./games/FishGame/sessions";
+import { startSessionSweeper } from "./games/TigerStrike/sessions";
 import { startFastSpinSaving, startRoundSweeper, warmConfigs } from "./services/gameRounds";
 import { playEngines } from "./games/shared/playRoutes";
 import { startJackpotScheduler } from "./services/jackpot";
 import { backfillSpinVendors } from "./services/vendorBackfill";
+import { migrateFishGameToTigerStrike } from "./services/tigerStrikeRename";
 import { closeOpenVisits } from "./services/gameVisits";
 import { backfillStartingBalances, backfillTransactions, migrateJackpotRecordsPermission, migrateTransactionsPermission } from "./services/transactions";
 
 async function main() {
   await connectDb();
+  // what was saved under Tiger Strike's old name moves to the new one (once) — before anything reads it
+  await migrateFishGameToTigerStrike();
   // fast spins the server answered but hadn't saved when it stopped: saved before anything else runs
   await startFastSpinSaving();
   startSessionSweeper();

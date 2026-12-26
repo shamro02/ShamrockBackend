@@ -3,7 +3,7 @@ import { Request, Response } from "express";
 import { User } from "../../models/User";
 import { SpinHistory } from "../../models/SpinHistory";
 import { ForcedOutcome } from "../../models/ForcedOutcome";
-import { FishSession } from "../../models/FishSession";
+import { TigerStrikeSession } from "../../models/TigerStrikeSession";
 import { Transaction } from "../../models/Transaction";
 import { VendorGameHold } from "../../models/VendorGameHold";
 import { ALL_GAMES } from "../../services/houseHold";
@@ -14,18 +14,18 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
  * A Vendor's all-time earnings, for its Overview:
- * - games: its players' bets − game wins − Player Rewards (slots / keno and the fish game; the
+ * - games: its players' bets − game wins − Player Rewards (slots / keno and Tiger Strike; the
  *   same "Net" as Vendor Earnings), by the Vendor each spin was played under;
  * - balance: the money added to its players (Add balance + starting balance) − what they redeemed
  *   (the same "Net" as the Transactions Report).
  */
 async function ownEarnings(vendorId: Types.ObjectId) {
-  const [spins, fish, cash] = await Promise.all([
+  const [spins, tigerStrike, cash] = await Promise.all([
     SpinHistory.aggregate<{ wagered: number; won: number }>([
       { $match: { vendorId } },
       { $group: { _id: null, wagered: { $sum: "$betAmount" }, won: { $sum: "$winAmount" } } },
     ]),
-    FishSession.aggregate<{ wagered: number; won: number }>([
+    TigerStrikeSession.aggregate<{ wagered: number; won: number }>([
       { $match: { vendorId } },
       { $group: { _id: null, wagered: { $sum: "$wagered" }, won: { $sum: "$won" } } },
     ]),
@@ -41,8 +41,8 @@ async function ownEarnings(vendorId: Types.ObjectId) {
     ]),
   ]);
   // rewards are wins too (SpinHistory.winAmount), so bets − all wins = bets − wins − rewards
-  const wagered = (spins[0]?.wagered ?? 0) + (fish[0]?.wagered ?? 0);
-  const won = (spins[0]?.won ?? 0) + (fish[0]?.won ?? 0);
+  const wagered = (spins[0]?.wagered ?? 0) + (tigerStrike[0]?.wagered ?? 0);
+  const won = (spins[0]?.won ?? 0) + (tigerStrike[0]?.won ?? 0);
   const added = cash[0]?.added ?? 0;
   const redeemed = cash[0]?.redeemed ?? 0;
   return {

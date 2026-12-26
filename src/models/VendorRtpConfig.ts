@@ -6,8 +6,8 @@ import { Schema, model, Document, Types } from "mongoose";
  * that picks which one this Vendor's players get. A Vendor with no document for a game plays the
  * shared settings; "Back to default" deletes the document.
  *
- * gameId is the same id as ClientRtpConfig's ("crazy-7", "keno", ...) plus "fish-game", whose
- * `config` is { rtpPercent, speciesMultipliers } (the fish game has no table 2).
+ * gameId is the same id as ClientRtpConfig's ("crazy-7", "keno", ...) plus "tiger-strike", whose
+ * `config` is { rtpPercent, speciesMultipliers } (Tiger Strike has no table 2).
  */
 export interface IVendorRtpConfig extends Document {
   vendorId: Types.ObjectId;

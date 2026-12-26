@@ -1,18 +1,18 @@
 import { Request, Response } from "express";
-import { FishGameConfig } from "../../models/FishGameConfig";
-import { FishSession } from "../../models/FishSession";
+import { TigerStrikeConfig } from "../../models/TigerStrikeConfig";
+import { TigerStrikeSession } from "../../models/TigerStrikeSession";
 import { userIdScope } from "../../middleware/requireStaff";
-import { getFishConfig, getVendorOwnFishSettings, invalidateFishConfigCache } from "../../games/FishGame/engine";
+import { loadTigerStrikeConfig, getVendorOwnTigerStrikeSettings, invalidateTigerStrikeConfigCache } from "../../games/TigerStrike/engine";
 import { VendorRtpConfig } from "../../models/VendorRtpConfig";
 import { vendorParam } from "../../routes/admin/rtpConfig";
-import { fishGameMeta } from "../../games/FishGame/meta";
+import { tigerStrikeMeta } from "../../games/TigerStrike/meta";
 import {
-  FISH_SPECIES,
+  TIGER_STRIKE_SPECIES,
   MAX_MULTIPLIER,
   MAX_RTP_PERCENT,
   MIN_MULTIPLIER,
   MIN_RTP_PERCENT,
-} from "../../games/FishGame/config";
+} from "../../games/TigerStrike/config";
 
 function limits() {
   return {
@@ -23,29 +23,29 @@ function limits() {
   };
 }
 
-/** `?vendorId=` (Super Admin only): that Vendor's own fish settings — or, when it has none yet, the
+/** `?vendorId=` (Super Admin only): that Vendor's own Tiger Strike settings — or, when it has none yet, the
  * shared ones (custom: false). */
-export async function getFishGameConfig(req: Request, res: Response): Promise<void> {
+export async function getTigerStrikeConfig(req: Request, res: Response): Promise<void> {
   const vendorId = await vendorParam(req, res);
   if (vendorId === false) return;
-  const custom = vendorId ? Boolean(await getVendorOwnFishSettings(vendorId)) : false;
-  res.json({ ...(await getFishConfig(vendorId)), custom, limits: limits() });
+  const custom = vendorId ? Boolean(await getVendorOwnTigerStrikeSettings(vendorId)) : false;
+  res.json({ ...(await loadTigerStrikeConfig(vendorId)), custom, limits: limits() });
 }
 
-/** "Back to default" for a Vendor (?vendorId required): deletes its own fish settings. */
-export async function resetVendorFishGameConfig(req: Request, res: Response): Promise<void> {
+/** "Back to default" for a Vendor (?vendorId required): deletes its own Tiger Strike settings. */
+export async function resetVendorTigerStrikeConfig(req: Request, res: Response): Promise<void> {
   const vendorId = await vendorParam(req, res);
   if (vendorId === false) return;
   if (!vendorId) {
     res.status(400).json({ error: "vendorId is required" });
     return;
   }
-  await VendorRtpConfig.deleteOne({ vendorId, gameId: fishGameMeta.id });
-  invalidateFishConfigCache();
-  res.json({ ...(await getFishConfig(null)), custom: false, limits: limits() });
+  await VendorRtpConfig.deleteOne({ vendorId, gameId: tigerStrikeMeta.id });
+  invalidateTigerStrikeConfigCache();
+  res.json({ ...(await loadTigerStrikeConfig(null)), custom: false, limits: limits() });
 }
 
-export async function updateFishGameConfig(req: Request, res: Response): Promise<void> {
+export async function updateTigerStrikeConfig(req: Request, res: Response): Promise<void> {
   const vendorId = await vendorParam(req, res);
   if (vendorId === false) return;
   const rtpPercent = Number(req.body?.rtpPercent);
@@ -62,7 +62,7 @@ export async function updateFishGameConfig(req: Request, res: Response): Promise
 
   const speciesMultipliers: Record<string, number> = {};
   for (const [id, raw] of Object.entries(body as Record<string, unknown>)) {
-    if (!FISH_SPECIES.some((s) => s.id === id)) {
+    if (!TIGER_STRIKE_SPECIES.some((s) => s.id === id)) {
       res.status(400).json({ error: `Unknown species "${id}"` });
       return;
     }
@@ -76,20 +76,20 @@ export async function updateFishGameConfig(req: Request, res: Response): Promise
 
   if (vendorId) {
     await VendorRtpConfig.findOneAndUpdate(
-      { vendorId, gameId: fishGameMeta.id },
+      { vendorId, gameId: tigerStrikeMeta.id },
       { $set: { config: { rtpPercent, speciesMultipliers }, updatedBy: req.userId ? String(req.userId) : null } },
       { upsert: true, setDefaultsOnInsert: true }
     );
   } else {
-    await FishGameConfig.findOneAndUpdate(
-      { gameId: fishGameMeta.id },
+    await TigerStrikeConfig.findOneAndUpdate(
+      { gameId: tigerStrikeMeta.id },
       { $set: { rtpPercent, speciesMultipliers } },
       { upsert: true }
     );
   }
-  invalidateFishConfigCache();
+  invalidateTigerStrikeConfigCache();
 
-  res.json({ ...(await getFishConfig(vendorId)), custom: Boolean(vendorId), limits: limits() });
+  res.json({ ...(await loadTigerStrikeConfig(vendorId)), custom: Boolean(vendorId), limits: limits() });
 }
 
 type Range = "today" | "week" | "month" | "all";
@@ -115,7 +115,7 @@ function parseRange(value: unknown): Range {
 
 function sessionMatch(range: Range): Record<string, unknown> {
   const start = rangeStart(range);
-  const match: Record<string, unknown> = { gameId: fishGameMeta.id };
+  const match: Record<string, unknown> = { gameId: tigerStrikeMeta.id };
   if (start) match.startedAt = { $gte: start };
   return match;
 }
@@ -123,7 +123,7 @@ function sessionMatch(range: Range): Record<string, unknown> {
 /** Actual (observed) results per species, summed over the sessions started in the range, so
  * admins can compare real payout against the configured RTP — with small sample sizes these
  * will swing well away from the target. */
-export async function getFishGameStats(req: Request, res: Response): Promise<void> {
+export async function getTigerStrikeStats(req: Request, res: Response): Promise<void> {
   const range = parseRange(req.query.range);
   const match = sessionMatch(range);
 
@@ -131,7 +131,7 @@ export async function getFishGameStats(req: Request, res: Response): Promise<voi
     { _id: string; hits: number; kills: number; wagered: number; paidOut: number }[],
     { _id: null; sessions: number; active: number }[],
   ] = await Promise.all([
-    FishSession.aggregate([
+    TigerStrikeSession.aggregate([
       { $match: match },
       { $project: { entry: { $objectToArray: "$species" } } },
       { $unwind: "$entry" },
@@ -145,7 +145,7 @@ export async function getFishGameStats(req: Request, res: Response): Promise<voi
         },
       },
     ]),
-    FishSession.aggregate([
+    TigerStrikeSession.aggregate([
       { $match: match },
       {
         $group: {
@@ -191,12 +191,12 @@ const DEFAULT_SESSION_LIMIT = 50;
 const MAX_SESSION_LIMIT = 200;
 
 /** One row per visit: who played, start/end balance, and what they won or lost. */
-export async function listFishGameSessions(req: Request, res: Response): Promise<void> {
+export async function listTigerStrikeSessions(req: Request, res: Response): Promise<void> {
   const range = parseRange(req.query.range);
   const limit = Math.min(MAX_SESSION_LIMIT, Math.max(1, Number(req.query.limit) || DEFAULT_SESSION_LIMIT));
 
   // a Vendor sees only its own players' visits
-  const sessions = await FishSession.find({ ...sessionMatch(range), ...(await userIdScope(req.staff!)) })
+  const sessions = await TigerStrikeSession.find({ ...sessionMatch(range), ...(await userIdScope(req.staff!)) })
     .sort({ startedAt: -1 })
     .limit(limit)
     .populate<{ userId: { _id: unknown; username: string } | null }>("userId", "username")

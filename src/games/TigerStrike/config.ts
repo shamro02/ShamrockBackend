@@ -19,8 +19,8 @@ export const MAX_RTP_PERCENT = 99;
 export const MIN_MULTIPLIER = 2;
 export const MAX_MULTIPLIER = 1000;
 
-export interface FishSpeciesDefault {
-  /** Matches the species' asset folder under frontEnd/public/symbols/fishGame/ — the frontend
+export interface TigerStrikeSpeciesDefault {
+  /** Matches the species' asset folder under frontEnd/public/symbols/tigerStrike/ — the frontend
    * sends this back as `speciesId` on every hit. */
   id: string;
   name: string;
@@ -28,14 +28,12 @@ export interface FishSpeciesDefault {
 }
 
 /** Every species the frontend can spawn, with its default "×N" payout. Admins override the
- * multiplier per species (see models/FishGameConfig.ts); adding a new creature to the game
+ * multiplier per species (see models/TigerStrikeConfig.ts); adding a new creature to the game
  * means adding a row here too, or its hits are rejected as an unknown species. */
-export const FISH_SPECIES: FishSpeciesDefault[] = [
+export const TIGER_STRIKE_SPECIES: TigerStrikeSpeciesDefault[] = [
   { id: "GoldenFish", name: "Golden Fish", multiplier: 2 },
-  { id: "AnglusFish", name: "Angler Fish", multiplier: 3 },
   { id: "turtle", name: "Turtle", multiplier: 4 },
   { id: "fish1", name: "Cube-Head Fish", multiplier: 5 },
-  { id: "fish2", name: "Fish 2", multiplier: 6 },
   { id: "fish3", name: "Pufferfish", multiplier: 8 },
   { id: "fish4", name: "Spiky Blue Fish", multiplier: 10 },
   { id: "fish5", name: "Angelfish", multiplier: 12 },

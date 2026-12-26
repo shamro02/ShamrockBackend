@@ -31,6 +31,8 @@ export const SERVER_RTP_CONFIG_GAMES = new Set([
   "vegas-hits",
   "zeus-vs-hades",
   "gem-temple",
+  "golden-dragon",
+  "hot-7",
   "ultimate-keno",
   "keno",
 ]);

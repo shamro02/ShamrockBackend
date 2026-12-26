@@ -59,8 +59,12 @@ import ultimateKenoRoutes from "../games/UltimateKeno/routes";
 import { ultimateKenoMeta } from "../games/UltimateKeno/meta";
 import gemTempleRoutes from "../games/GemTemple/routes";
 import { gemTempleMeta } from "../games/GemTemple/meta";
-import fishGameRoutes from "../games/FishGame/routes";
-import { fishGameMeta } from "../games/FishGame/meta";
+import goldenDragonRoutes from "../games/GoldenDragon/routes";
+import { goldenDragonMeta } from "../games/GoldenDragon/meta";
+import hot7Routes from "../games/Hot7/routes";
+import { hot7Meta } from "../games/Hot7/meta";
+import tigerStrikeRoutes from "../games/TigerStrike/routes";
+import { tigerStrikeMeta } from "../games/TigerStrike/meta";
 import { holdForPlayer } from "../services/houseHold";
 
 // Add each new game's meta + router here as it's built.
@@ -91,7 +95,9 @@ const games = [
   { meta: ultimateKenoMeta, router: ultimateKenoRoutes },
   { meta: zeusVsHadesMeta, router: zeusVsHadesRoutes },
   { meta: gemTempleMeta, router: gemTempleRoutes },
-  { meta: fishGameMeta, router: fishGameRoutes },
+  { meta: goldenDragonMeta, router: goldenDragonRoutes },
+  { meta: hot7Meta, router: hot7Routes },
+  { meta: tigerStrikeMeta, router: tigerStrikeRoutes },
 ];
 
 /** Every game's meta (id, name…) — e.g. for the dashboard's Game Hold page. */

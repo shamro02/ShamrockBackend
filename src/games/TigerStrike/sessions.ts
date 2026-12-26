@@ -1,12 +1,12 @@
 import { Types } from "mongoose";
 import { User } from "../../models/User";
-import { FishSession, FishSessionCloseReason, IFishSession } from "../../models/FishSession";
+import { TigerStrikeSession, TigerStrikeSessionCloseReason, ITigerStrikeSession } from "../../models/TigerStrikeSession";
 import { emitSpinEvent } from "../../realtime/eventBus";
 import { BET_LEVELS, SESSION_SWEEP_INTERVAL_MS, SESSION_TIMEOUT_MS } from "./config";
-import { getCachedFishConfig, rollKill } from "./engine";
+import { getCachedTigerStrikeConfig, rollKill } from "./engine";
 import { playerVendorId } from "../../services/vendorAccess";
-import { fishGameMeta } from "./meta";
-import { recordRankFish } from "../../services/rankPoints";
+import { tigerStrikeMeta } from "./meta";
+import { recordRankTigerStrike } from "../../services/rankPoints";
 import { holdAllowance, holdCommit, holdForPlayer, settleSpinWithHold } from "../../services/houseHold";
 
 export interface HitInput {
@@ -27,26 +27,26 @@ function roundCents(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-function isStale(session: IFishSession): boolean {
+function isStale(session: ITigerStrikeSession): boolean {
   return Date.now() - session.lastActivityAt.getTime() > SESSION_TIMEOUT_MS;
 }
 
 /** Opens a new session, closing any the player still has open (e.g. a second tab). */
-export async function startSession(userId: string): Promise<IFishSession> {
+export async function startSession(userId: string): Promise<ITigerStrikeSession> {
   const user = await User.findById(userId).select("balance");
   if (!user) throw new SessionError("User not found", 404);
 
-  const stillOpen = await FishSession.find({ userId, status: "active" });
+  const stillOpen = await TigerStrikeSession.find({ userId, status: "active" });
   await Promise.all(stillOpen.map((s) => closeSession(s, "replaced")));
 
-  return FishSession.create({ userId, vendorId: await playerVendorId(userId), gameId: fishGameMeta.id, startBalance: user.balance });
+  return TigerStrikeSession.create({ userId, vendorId: await playerVendorId(userId), gameId: tigerStrikeMeta.id, startBalance: user.balance });
 }
 
 /** Finalizes a session with the player's balance at that moment. No-op if already closed. */
-export async function closeSession(session: IFishSession, reason: FishSessionCloseReason): Promise<IFishSession> {
+export async function closeSession(session: ITigerStrikeSession, reason: TigerStrikeSessionCloseReason): Promise<ITigerStrikeSession> {
   if (session.status === "closed") return session;
   const user = await User.findById(session.userId).select("balance").lean();
-  const closed = await FishSession.findOneAndUpdate(
+  const closed = await TigerStrikeSession.findOneAndUpdate(
     { _id: session._id, status: "active" },
     { $set: { status: "closed", closeReason: reason, endBalance: user?.balance ?? null, endedAt: new Date() } },
     { new: true }
@@ -54,9 +54,9 @@ export async function closeSession(session: IFishSession, reason: FishSessionClo
   return closed ?? session;
 }
 
-export async function getOwnActiveSession(sessionId: string, userId: string): Promise<IFishSession> {
+export async function getOwnActiveSession(sessionId: string, userId: string): Promise<ITigerStrikeSession> {
   if (!Types.ObjectId.isValid(sessionId)) throw new SessionError("Invalid session", 400);
-  const session = await FishSession.findOne({ _id: sessionId, userId });
+  const session = await TigerStrikeSession.findOne({ _id: sessionId, userId });
   if (!session) throw new SessionError("Session not found", 404);
   if (session.status === "closed") throw new SessionError("Session has ended", 409);
   if (isStale(session)) {
@@ -85,19 +85,19 @@ export function validateHits(hits: unknown, maxHits: number): string | null {
  * that just keeps the session alive.
  */
 export async function processBatch(
-  session: IFishSession,
+  session: ITigerStrikeSession,
   hits: HitInput[]
 ): Promise<{ results: HitResult[]; balance: number }> {
   const now = new Date();
 
   if (hits.length === 0) {
-    await FishSession.updateOne({ _id: session._id }, { $set: { lastActivityAt: now } });
+    await TigerStrikeSession.updateOne({ _id: session._id }, { $set: { lastActivityAt: now } });
     const user = await User.findById(session.userId).select("balance").lean();
     return { results: [], balance: user?.balance ?? 0 };
   }
 
-  // The odds of the player's Vendor (its own fish settings, or the shared ones).
-  const config = await getCachedFishConfig(session.vendorId ?? (await playerVendorId(session.userId)));
+  // The odds of the player's Vendor (its own Tiger Strike settings, or the shared ones).
+  const config = await getCachedTigerStrikeConfig(session.vendorId ?? (await playerVendorId(session.userId)));
   const speciesById = new Map(config.species.map((s) => [s.id, s]));
 
   // Retried once: the conditional balance update below fails if the balance changed between
@@ -108,10 +108,10 @@ export async function processBatch(
 
     const results: HitResult[] = [];
     const totals: Record<string, { hits: number; kills: number; wagered: number; won: number }> = {};
-    // The player's Vendor's house hold for the fish game (services/houseHold.ts): a fish whose
+    // The player's Vendor's house hold for Tiger Strike (services/houseHold.ts): a fish whose
     // prize the hold can't pay isn't killed; in Game Hold mode the kill odds follow the hold's
-    // target RTP (collecting / paying back) instead of the fish settings' own.
-    const hold = await holdForPlayer(String(session.userId), fishGameMeta.id);
+    // target RTP (collecting / paying back) instead of the Tiger Strike settings' own.
+    const hold = await holdForPlayer(String(session.userId), tigerStrikeMeta.id);
     let running = user.balance;
     let lowest = 0; // most negative the balance dips below its starting point mid-batch
     let delta = 0;
@@ -158,9 +158,9 @@ export async function processBatch(
     {
       const wagered = accepted.reduce((s, t) => s + t.wagered, 0);
       const won = accepted.reduce((s, t) => s + t.won, 0);
-      await settleSpinWithHold(String(session.userId), fishGameMeta.id, roundCents(wagered), roundCents(won), false);
+      await settleSpinWithHold(String(session.userId), tigerStrikeMeta.id, roundCents(wagered), roundCents(won), false);
       // ranking: Rank Points for the fish wagered (services/rankPoints.ts)
-      recordRankFish(session.userId, roundCents(wagered));
+      recordRankTigerStrike(session.userId, roundCents(wagered));
     }
 
     const inc: Record<string, number> = { hits: 0, kills: 0, wagered: 0, won: 0 };
@@ -174,7 +174,7 @@ export async function processBatch(
       inc[`species.${id}.wagered`] = t.wagered;
       inc[`species.${id}.won`] = t.won;
     }
-    const visit = await FishSession.findOneAndUpdate(
+    const visit = await TigerStrikeSession.findOneAndUpdate(
       { _id: session._id },
       { $inc: inc, $set: { lastActivityAt: now } },
       { new: true }
@@ -185,12 +185,12 @@ export async function processBatch(
     // Live Feed: one row per visit — every batch sends the visit's running totals (same sessionId),
     // and the feed updates that row in place, so misses show too without flooding the feed.
     emitSpinEvent({
-      kind: "fish",
+      kind: "tiger-strike",
       sessionId: String(session._id),
       shots: visit?.hits ?? inc.hits,
       userId: String(session.userId),
       username: user.username,
-      gameId: fishGameMeta.id,
+      gameId: tigerStrikeMeta.id,
       bet: visit?.wagered ?? inc.wagered,
       winAmount: visit?.won ?? inc.won,
       tier: null,
@@ -208,12 +208,12 @@ export async function processBatch(
 /** Closes sessions whose client stopped sending batches/heartbeats (tab closed, crash, offline). */
 async function sweepStaleSessions(): Promise<void> {
   const cutoff = new Date(Date.now() - SESSION_TIMEOUT_MS);
-  const stale = await FishSession.find({ status: "active", lastActivityAt: { $lt: cutoff } }).limit(200);
+  const stale = await TigerStrikeSession.find({ status: "active", lastActivityAt: { $lt: cutoff } }).limit(200);
   for (const session of stale) await closeSession(session, "timeout");
 }
 
 export function startSessionSweeper(): void {
   setInterval(() => {
-    sweepStaleSessions().catch((err) => console.error("[fish-game] session sweep failed", err));
+    sweepStaleSessions().catch((err) => console.error("[tiger-strike] session sweep failed", err));
   }, SESSION_SWEEP_INTERVAL_MS).unref();
 }

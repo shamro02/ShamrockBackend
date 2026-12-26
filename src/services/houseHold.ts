@@ -4,8 +4,8 @@ import { HoldCycleLog } from "../models/HoldCycleLog";
 import { SpinHistory } from "../models/SpinHistory";
 import { ClientRtpConfig } from "../models/ClientRtpConfig";
 import { VendorRtpConfig } from "../models/VendorRtpConfig";
-import { FishSession } from "../models/FishSession";
-import { FishGameConfig } from "../models/FishGameConfig";
+import { TigerStrikeSession } from "../models/TigerStrikeSession";
+import { TigerStrikeConfig } from "../models/TigerStrikeConfig";
 import { playerVendorId } from "./vendorAccess";
 import { noteRecoverySpin, recoveryOf } from "./playerRecovery";
 import { activeBoost, countBoostSpin, type ActiveBoost, BOOST_LOSS_PERCENT, BOOST_OVERSHOOT_X } from "./rewardBoost";
@@ -53,10 +53,10 @@ export async function holdRtpPercent(vendorId: Types.ObjectId | null, gameId: st
   if (hit && hit.expiresAt > Date.now()) return hit.value;
   const own = vendorId ? await VendorRtpConfig.findOne({ vendorId, gameId: configId }).lean() : null;
   let raw: number;
-  if (configId === "fish-game" && !own) {
-    // the fish game keeps its shared settings in their own collection
-    const fish = await FishGameConfig.findOne({ gameId: "fish-game" }).select("rtpPercent").lean();
-    raw = typeof fish?.rtpPercent === "number" ? fish.rtpPercent : DEFAULT_HOLD_RTP_PERCENT;
+  if (configId === "tiger-strike" && !own) {
+    // Tiger Strike keeps its shared settings in their own collection
+    const tigerStrike = await TigerStrikeConfig.findOne({ gameId: "tiger-strike" }).select("rtpPercent").lean();
+    raw = typeof tigerStrike?.rtpPercent === "number" ? tigerStrike.rtpPercent : DEFAULT_HOLD_RTP_PERCENT;
   } else {
     const doc = own ?? (await ClientRtpConfig.findOne({ gameId: configId }).lean());
     raw = isKenoGame(gameId) ? kenoTargetOf(doc, gameId) : targetOf(doc) ?? defaultTargetOf(gameId) ?? DEFAULT_HOLD_RTP_PERCENT;
@@ -96,18 +96,18 @@ async function holdDoc(vendorId: Types.ObjectId | null) {
     payable += h.payable;
   }
   const covered = new Set(legacy.map((h) => h.gameId));
-  // the fish game records its play per visit (FishSession), every other game per spin
-  const [spinRows, fishRows] = await Promise.all([
+  // Tiger Strike records its play per visit (TigerStrikeSession), every other game per spin
+  const [spinRows, tigerStrikeRows] = await Promise.all([
     SpinHistory.aggregate<{ _id: string; wagered: number; won: number }>([
       { $match: { vendorId: vendorId ?? null, rewardId: null } },
       { $group: { _id: "$gameId", wagered: { $sum: "$betAmount" }, won: { $sum: "$winAmount" } } },
     ]).allowDiskUse(true),
-    FishSession.aggregate<{ _id: null; wagered: number; won: number }>([
+    TigerStrikeSession.aggregate<{ _id: null; wagered: number; won: number }>([
       { $match: { vendorId: vendorId ?? null } },
       { $group: { _id: null, wagered: { $sum: "$wagered" }, won: { $sum: "$won" } } },
     ]).allowDiskUse(true),
   ]);
-  const rows = [...spinRows, ...fishRows.map((f) => ({ ...f, _id: "fish-game" }))];
+  const rows = [...spinRows, ...tigerStrikeRows.map((f) => ({ ...f, _id: "tiger-strike" }))];
   for (const r of rows) {
     if (covered.has(r._id)) continue;
     const rtp = await holdRtpPercent(vendorId, r._id);
@@ -508,7 +508,7 @@ export function holdAllowance(info: HoldInfo, betAmount: number): number {
   return h.phase === "pay" ? floorCents(releaseLimit(h, h, pool, betAmount)) : pool;
 }
 
-/** Updates a HoldInfo for a spin played on it (for server-side loops like the fish game's). */
+/** Updates a HoldInfo for a spin played on it (for server-side loops like Tiger Strike's). */
 export function holdCommit(info: HoldInfo, betAmount: number, winAmount: number): void {
   info.payable = round4(info.payable + (betAmount * info.rtpPercent) / 100 - winAmount);
   if (info.recovery) {
@@ -603,7 +603,9 @@ export async function takeFromHold(
   win: number,
   /** Given: the hold's cycle update is put here, to run after the player has their answer (it reads the
    * hold anew then; every spin's playSnapshot also brings the cycle up to date, so it's never missed). */
-  later?: Array<() => Promise<void>>
+  later?: Array<() => Promise<void>>,
+  /** A win up to this always goes through (Stake.sure): less than the bet, so no money is lost by it. */
+  sure = 0
 ): Promise<boolean> {
   const key = { vendorKey: snap.vendorKey, gameId: ALL_GAMES };
   const { info, boost } = snap;
@@ -637,7 +639,10 @@ export async function takeFromHold(
   }
 
   let cond: Record<string, unknown> = key;
-  if (win > 0 && h) {
+  const covered = win <= Math.min(sure, betAmount) + 1e-6;
+  if (covered) {
+    // nothing to check
+  } else if (win > 0 && h) {
     const releasing = h.phase === "pay";
     cond = {
       ...key,
@@ -721,11 +726,14 @@ export function snapshotFromCopy(copy: HoldCopy, vendorId: Types.ObjectId | null
 
 /** takeFromHold on a memory copy, with the very same checks: false = it doesn't cover `win` (nothing
  * changed); true = the copy now shows the bet in and `win` out. */
-export function takeFromCopy(copy: HoldCopy, snap: PlaySnapshot, betAmount: number, win: number): boolean {
+export function takeFromCopy(copy: HoldCopy, snap: PlaySnapshot, betAmount: number, win: number, sure = 0): boolean {
   const { info } = snap;
   const h = info.hold;
   const share = (betAmount * info.rtpPercent) / 100;
-  if (win > 0 && h) {
+  const covered = win <= Math.min(sure, betAmount) + 1e-6;
+  if (covered) {
+    // nothing to check (as in takeFromHold)
+  } else if (win > 0 && h) {
     const floor = h.phase === "pay" ? releaseFloor(h, h) : 0;
     if (holdPool(copy) < win - betAmount + floor - 1e-6) return false;
   } else if (win > 0 && copy.payable < win - share - 1e-6) {

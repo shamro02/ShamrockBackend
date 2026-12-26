@@ -1,7 +1,7 @@
 import { Request, Response } from "express";
 import { Types } from "mongoose";
 import { SpinHistory } from "../../models/SpinHistory";
-import { FishSession } from "../../models/FishSession";
+import { TigerStrikeSession } from "../../models/TigerStrikeSession";
 import { JackpotHit } from "../../models/JackpotHit";
 import { User } from "../../models/User";
 import { playerScope, userIdScope, vendorFilter, vendorFilterIds } from "../../middleware/requireStaff";
@@ -21,8 +21,8 @@ import { playerScope, userIdScope, vendorFilter, vendorFilterIds } from "../../m
  * flat).
  *
  * Volume = the period's total bet. Same scope and filters as the feed (a Vendor: its own players).
- * High / low are measured on finer steps inside each candle (FINE below), not spin by spin. Fish
- * Game visits count at their last activity. Read-only: nothing here changes any record.
+ * High / low are measured on finer steps inside each candle (FINE below), not spin by spin. Tiger
+ * Strike visits count at their last activity. Read-only: nothing here changes any record.
  */
 
 const TIMEFRAMES: Record<string, { size: number; fine: number }> = {
@@ -107,8 +107,8 @@ export async function getFeedCandles(req: Request, res: Response): Promise<void>
   const range = { $gte: new Date(start), $lte: new Date(end) };
   const bucketOf = (field: string) => ({ $floor: { $divide: [{ $subtract: [{ $toLong: field }, shift] }, fine] } });
   const stepTime = (bucket: number) => bucket * fine + shift;
-  const wantSpins = gameId !== "fish-game";
-  const wantFish = !gameId || gameId === "fish-game";
+  const wantSpins = gameId !== "tiger-strike";
+  const wantTigerStrike = !gameId || gameId === "tiger-strike";
   const spinMatch = { ...scope, ...(gameId ? { gameId } : {}) };
 
   const steps: Step[] = [];
@@ -119,7 +119,7 @@ export async function getFeedCandles(req: Request, res: Response): Promise<void>
 
   // --- One player, one candle per play: open = balance before it, close = "Balance after" --------
   if (player && req.query.per === "spin") {
-    const [spinDocs, fish, jackpots] = await Promise.all([
+    const [spinDocs, tigerStrike, jackpots] = await Promise.all([
       wantSpins
         ? SpinHistory.find({ ...spinMatch, createdAt: range })
             .sort({ createdAt: -1, _id: -1 })
@@ -127,8 +127,8 @@ export async function getFeedCandles(req: Request, res: Response): Promise<void>
             .select("betAmount winAmount balanceAfter createdAt")
             .lean()
         : [],
-      wantFish
-        ? FishSession.find({ userId: player._id, hits: { $gt: 0 }, lastActivityAt: range })
+      wantTigerStrike
+        ? TigerStrikeSession.find({ userId: player._id, hits: { $gt: 0 }, lastActivityAt: range })
             .select("startBalance endBalance wagered won hits lastActivityAt")
             .lean()
         : [],
@@ -145,7 +145,7 @@ export async function getFeedCandles(req: Request, res: Response): Promise<void>
         won: d.winAmount,
         spins: 1,
       })),
-      ...fish.map((f) => ({
+      ...tigerStrike.map((f) => ({
         at: f.lastActivityAt.getTime(),
         before: f.startBalance,
         after: f.endBalance ?? round2(f.startBalance - f.wagered + f.won),
@@ -186,7 +186,7 @@ export async function getFeedCandles(req: Request, res: Response): Promise<void>
 
   if (player) {
     // --- One player: real balances ---------------------------------------------------------------
-    const [spinSteps, fish, jackpots, before] = await Promise.all([
+    const [spinSteps, tigerStrike, jackpots, before] = await Promise.all([
       wantSpins
         ? SpinHistory.aggregate<{ _id: number; first: number; last: number; hi: number; lo: number; bet: number; paid: number; spins: number }>([
             { $match: { ...spinMatch, createdAt: range } },
@@ -206,8 +206,8 @@ export async function getFeedCandles(req: Request, res: Response): Promise<void>
             },
           ]).allowDiskUse(true)
         : [],
-      wantFish
-        ? FishSession.find({ userId: player._id, hits: { $gt: 0 }, lastActivityAt: range })
+      wantTigerStrike
+        ? TigerStrikeSession.find({ userId: player._id, hits: { $gt: 0 }, lastActivityAt: range })
             .select("startBalance endBalance wagered won hits lastActivityAt")
             .lean()
         : [],
@@ -225,7 +225,7 @@ export async function getFeedCandles(req: Request, res: Response): Promise<void>
       totalBet += s.bet;
       totalPaid += s.paid;
     }
-    for (const f of fish) {
+    for (const f of tigerStrike) {
       const after = f.endBalance ?? round2(f.startBalance - f.wagered + f.won);
       const t = floorTo(f.lastActivityAt.getTime(), fine);
       steps.push({ t, kind: "abs", first: f.startBalance, last: after, hi: Math.max(f.startBalance, after), lo: Math.min(f.startBalance, after), bet: f.wagered, spins: f.hits });
@@ -238,15 +238,15 @@ export async function getFeedCandles(req: Request, res: Response): Promise<void>
     }
   } else {
     // --- All players: combined result (wins − bets) ------------------------------------------------
-    const [spins, fish, jackpots] = await Promise.all([
+    const [spins, tigerStrike, jackpots] = await Promise.all([
       wantSpins
         ? SpinHistory.aggregate<{ _id: number; bet: number; paid: number; spins: number }>([
             { $match: { ...spinMatch, createdAt: range } },
             { $group: { _id: bucketOf("$createdAt"), bet: { $sum: "$betAmount" }, paid: { $sum: "$winAmount" }, spins: { $sum: 1 } } },
           ]).allowDiskUse(true)
         : [],
-      wantFish
-        ? FishSession.aggregate<{ _id: number; bet: number; paid: number; spins: number }>([
+      wantTigerStrike
+        ? TigerStrikeSession.aggregate<{ _id: number; bet: number; paid: number; spins: number }>([
             { $match: { ...scope, hits: { $gt: 0 }, lastActivityAt: range } },
             { $group: { _id: bucketOf("$lastActivityAt"), bet: { $sum: "$wagered" }, paid: { $sum: "$won" }, spins: { $sum: "$hits" } } },
           ])
@@ -258,7 +258,7 @@ export async function getFeedCandles(req: Request, res: Response): Promise<void>
           ])
         : [],
     ]);
-    for (const r of [...spins, ...fish]) {
+    for (const r of [...spins, ...tigerStrike]) {
       steps.push({ t: stepTime(r._id), kind: "rel", delta: r.paid - r.bet, bet: r.bet, spins: r.spins });
       totalBet += r.bet;
       totalPaid += r.paid;
@@ -340,7 +340,7 @@ const MAX_LINE_POINTS = 5000;
  *  - One player (the search matches exactly one): `value` = their real "Balance after" each spin.
  *  - Otherwise: all players' combined result (wins − bets, incl. rewards and jackpots) running
  *    from 0 at the start of the period.
- * Each point: its time, value, the change that play made, its bet and win. Fish Game visits are one
+ * Each point: its time, value, the change that play made, its bet and win. Tiger Strike visits are one
  * point each (at their last shot), jackpot payouts one point each. Same scope / filters as the feed.
  * Read-only.
  */
@@ -375,11 +375,11 @@ export async function getFeedBalanceLine(req: Request, res: Response): Promise<v
   }
 
   const range = { $gte: new Date(start), $lte: new Date(end) };
-  const wantSpins = gameId !== "fish-game";
-  const wantFish = !gameId || gameId === "fish-game";
+  const wantSpins = gameId !== "tiger-strike";
+  const wantTigerStrike = !gameId || gameId === "tiger-strike";
   const spinMatch = { ...scope, ...(gameId ? { gameId } : {}) };
 
-  const [spinDocs, fish, jackpots] = await Promise.all([
+  const [spinDocs, tigerStrike, jackpots] = await Promise.all([
     wantSpins
       ? SpinHistory.find({ ...spinMatch, createdAt: range })
           .sort({ createdAt: -1, _id: -1 })
@@ -387,8 +387,8 @@ export async function getFeedBalanceLine(req: Request, res: Response): Promise<v
           .select("betAmount winAmount balanceAfter createdAt gameId")
           .lean()
       : [],
-    wantFish
-      ? FishSession.find({ ...scope, hits: { $gt: 0 }, lastActivityAt: range })
+    wantTigerStrike
+      ? TigerStrikeSession.find({ ...scope, hits: { $gt: 0 }, lastActivityAt: range })
           .select("startBalance endBalance wagered won lastActivityAt")
           .lean()
       : [],
@@ -402,13 +402,13 @@ export async function getFeedBalanceLine(req: Request, res: Response): Promise<v
   type Play = { at: number; after: number | null; delta: number; bet: number; won: number; gameId: string };
   const plays: Play[] = [
     ...spinDocs.map((d) => ({ at: d.createdAt.getTime(), after: d.balanceAfter, delta: d.winAmount - d.betAmount, bet: d.betAmount, won: d.winAmount, gameId: d.gameId })),
-    ...fish.map((f) => ({
+    ...tigerStrike.map((f) => ({
       at: f.lastActivityAt.getTime(),
       after: f.endBalance ?? round2(f.startBalance - f.wagered + f.won),
       delta: f.won - f.wagered,
       bet: f.wagered,
       won: f.won,
-      gameId: "fish-game",
+      gameId: "tiger-strike",
     })),
     ...jackpots.map((j) => ({ at: (j.paidAt ?? new Date()).getTime(), after: null, delta: j.amount, bet: 0, won: j.amount, gameId: j.gameId ?? "" })),
   ]

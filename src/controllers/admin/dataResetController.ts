@@ -5,7 +5,7 @@ import { User } from "../../models/User";
 import { SpinHistory } from "../../models/SpinHistory";
 import { BalanceAdjustment } from "../../models/BalanceAdjustment";
 import { DailyBonusClaim } from "../../models/DailyBonusClaim";
-import { FishSession } from "../../models/FishSession";
+import { TigerStrikeSession } from "../../models/TigerStrikeSession";
 import { JackpotHit } from "../../models/JackpotHit";
 import { JackpotState } from "../../models/JackpotState";
 import { PlayerReward } from "../../models/PlayerReward";
@@ -23,14 +23,14 @@ import { onJackpotAdminChange } from "../../services/jackpot";
  * Sets every money / play number back to 0 and KEEPS every account:
  *   - every account's balance (players, Vendors, the Super Admin) → 0
  *   - deleted: spin history, balance history (money added / removed, starting balances…), daily
- *     bonus history, fish sessions, jackpot hits, Player Rewards, forced outcomes (pending ones too,
+ *     bonus history, Tiger Strike sessions, jackpot hits, Player Rewards, forced outcomes (pending ones too,
  *     so no old "force a win" fires afterwards)
  *   - each player's daily bonus counters / timer cleared (everyone can collect again)
  *   - the jackpot's collected pools → 0 (its tier maxes, pool games and modes are kept)
  *   - every Vendor's Game Hold pools → 0 (benchmark pool, house hold pool, back at segment 1) and
  *     the hold history and the Vendor Rewards history; its Game Hold setting is kept
  * Kept: every account and its login / profile / Vendor / permissions / allowed games, every game
- * setting (RTP, paytables, fish, jackpot, Game Hold settings, lobby, inspect lock) and players'
+ * setting (RTP, paytables, Tiger Strike, jackpot, Game Hold settings, lobby, inspect lock) and players'
  * favourite games.
  *
  * `vendor` (optional): "all" (default) = everything above. A Vendor's id = only that Vendor's data
@@ -68,7 +68,7 @@ export async function resetAllData(req: Request, res: Response): Promise<void> {
   const rewards = await PlayerReward.deleteMany({});
   const hits = await JackpotHit.deleteMany({});
   const spins = await SpinHistory.deleteMany({});
-  const fish = await FishSession.deleteMany({});
+  const tigerStrike = await TigerStrikeSession.deleteMany({});
   const adjustments = await BalanceAdjustment.deleteMany({});
   const bonuses = await DailyBonusClaim.deleteMany({});
   // every balance goes to 0 below, so no old withdrawal request may stay waiting
@@ -125,7 +125,7 @@ export async function resetAllData(req: Request, res: Response): Promise<void> {
     spinsDeleted: spins.deletedCount,
     balanceChangesDeleted: adjustments.deletedCount,
     dailyBonusesDeleted: bonuses.deletedCount,
-    fishSessionsDeleted: fish.deletedCount,
+    tigerStrikeSessionsDeleted: tigerStrike.deletedCount,
     jackpotHitsDeleted: hits.deletedCount,
     playerRewardsDeleted: rewards.deletedCount,
     forcedOutcomesDeleted: forced.deletedCount,
@@ -163,7 +163,7 @@ async function resetHold(vendorKey: string, startedAt: Date): Promise<void> {
 /**
  * One Vendor only (`vendor` = its id), or "none" = the players without a Vendor:
  *   - its players' balances → 0 (and the Vendor's own balance), their daily bonus counters cleared
- *   - deleted: the spins / fish sessions played under this Vendor, its players' balance history,
+ *   - deleted: the spins / Tiger Strike sessions played under this Vendor, its players' balance history,
  *     daily bonus history, Player Rewards, forced outcomes, withdrawal requests and rewards being
  *     lost back
  *   - its Game Hold pools → 0 (segment 1) and its Hold Report history; its Game Hold setting is kept
@@ -199,7 +199,7 @@ async function resetVendorData(req: Request, res: Response, vendor: string, by: 
   const forced = await ForcedOutcome.deleteMany({ userId: { $in: playerIds } });
   const rewards = await PlayerReward.deleteMany(ofVendor);
   const spins = await SpinHistory.deleteMany(ofVendor);
-  const fish = await FishSession.deleteMany(ofVendor);
+  const tigerStrike = await TigerStrikeSession.deleteMany(ofVendor);
   const adjustments = await BalanceAdjustment.deleteMany({ userId: { $in: accountIds } });
   const bonuses = await DailyBonusClaim.deleteMany({ userId: { $in: playerIds } });
   const withdrawals = await WithdrawalRequest.deleteMany(ofVendor);
@@ -227,7 +227,7 @@ async function resetVendorData(req: Request, res: Response, vendor: string, by: 
     spinsDeleted: spins.deletedCount,
     balanceChangesDeleted: adjustments.deletedCount,
     dailyBonusesDeleted: bonuses.deletedCount,
-    fishSessionsDeleted: fish.deletedCount,
+    tigerStrikeSessionsDeleted: tigerStrike.deletedCount,
     jackpotHitsDeleted: 0,
     playerRewardsDeleted: rewards.deletedCount,
     forcedOutcomesDeleted: forced.deletedCount,

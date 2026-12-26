@@ -1,15 +1,15 @@
 import { Schema, model, Document } from "mongoose";
 
-export interface IFishGameConfig extends Document {
+export interface ITigerStrikeConfig extends Document {
   gameId: string;
   rtpPercent: number;
-  /** speciesId -> admin-set multiplier. Species missing here fall back to FISH_SPECIES defaults. */
+  /** speciesId -> admin-set multiplier. Species missing here fall back to TIGER_STRIKE_SPECIES defaults. */
   speciesMultipliers: Map<string, number>;
   createdAt: Date;
   updatedAt: Date;
 }
 
-const fishGameConfigSchema = new Schema<IFishGameConfig>(
+const tigerStrikeConfigSchema = new Schema<ITigerStrikeConfig>(
   {
     gameId: { type: String, required: true, unique: true },
     rtpPercent: { type: Number, required: true },
@@ -18,4 +18,4 @@ const fishGameConfigSchema = new Schema<IFishGameConfig>(
   { timestamps: true }
 );
 
-export const FishGameConfig = model<IFishGameConfig>("FishGameConfig", fishGameConfigSchema);
+export const TigerStrikeConfig = model<ITigerStrikeConfig>("TigerStrikeConfig", tigerStrikeConfigSchema);
