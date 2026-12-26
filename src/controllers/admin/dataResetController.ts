@@ -13,6 +13,7 @@ import { ForcedOutcome } from "../../models/ForcedOutcome";
 import { WithdrawalRequest } from "../../models/WithdrawalRequest";
 import { VendorGameHold } from "../../models/VendorGameHold";
 import { HoldCycleLog } from "../../models/HoldCycleLog";
+import { VendorReward } from "../../models/VendorReward";
 import { PlayerRecovery } from "../../models/PlayerRecovery";
 import { onJackpotAdminChange } from "../../services/jackpot";
 
@@ -27,7 +28,7 @@ import { onJackpotAdminChange } from "../../services/jackpot";
  *   - each player's daily bonus counters / timer cleared (everyone can collect again)
  *   - the jackpot's collected pools → 0 (its tier maxes, pool games and modes are kept)
  *   - every Vendor's Game Hold pools → 0 (benchmark pool, house hold pool, back at segment 1) and
- *     the hold history; its Game Hold setting is kept
+ *     the hold history and the Vendor Rewards history; its Game Hold setting is kept
  * Kept: every account and its login / profile / Vendor / permissions / allowed games, every game
  * setting (RTP, paytables, fish, jackpot, Game Hold settings, lobby, inspect lock) and players'
  * favourite games.
@@ -84,6 +85,7 @@ export async function resetAllData(req: Request, res: Response): Promise<void> {
         wagered: 0,
         won: 0,
         vendorShareTaken: 0,
+        vendorRewardLeft: 0,
         phase: "collect",
         holdStage: 0,
         holdMark: 0,
@@ -95,6 +97,7 @@ export async function resetAllData(req: Request, res: Response): Promise<void> {
     }
   );
   await HoldCycleLog.deleteMany({});
+  await VendorReward.deleteMany({});
   // the rewards are gone, so is anything still being lost back from them
   await PlayerRecovery.deleteMany({});
   await JackpotState.updateMany({}, { $set: { "balances.jackpot": 0, "balances.major": 0, "balances.minor": 0, "balances.mini": 0, "seedIn.jackpot": 0, "seedIn.major": 0, "seedIn.minor": 0, "seedIn.mini": 0 } });
@@ -143,6 +146,7 @@ async function resetHold(vendorKey: string, startedAt: Date): Promise<void> {
         wagered: 0,
         won: 0,
         vendorShareTaken: 0,
+        vendorRewardLeft: 0,
         phase: "collect",
         holdStage: 0,
         holdMark: 0,
@@ -200,6 +204,7 @@ async function resetVendorData(req: Request, res: Response, vendor: string, by: 
   const bonuses = await DailyBonusClaim.deleteMany({ userId: { $in: playerIds } });
   const withdrawals = await WithdrawalRequest.deleteMany(ofVendor);
   await resetHold(vendorKey, startedAt);
+  if (vendorId) await VendorReward.deleteMany({ vendorId });
   await PlayerRecovery.deleteMany({ userId: { $in: playerIds } });
   const accounts = await User.updateMany(
     { _id: { $in: accountIds } },

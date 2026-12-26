@@ -59,8 +59,9 @@ export interface PlayEngine<C = any, O = any, P = any> {
   betLevels: readonly number[];
   /** The admin-saved odds (null: none saved) → what the game plays, house rules applied. */
   config(saved: unknown): C;
-  /** Games with more than a bet to choose: reads the request. Throws StakeError. */
-  stake?(config: C, body: Record<string, unknown>, userId: string): Stake<P>;
+  /** Games with more than a bet to choose: reads the request. Throws StakeError. `carried`: what the
+   * player's last round left (`carry`). */
+  stake?(config: C, body: Record<string, unknown>, userId: string, carried?: unknown): Stake<P>;
   draw(config: C, bet: number, options: P): O;
   /** The most the outcome can pay (a bonus: its biggest offer). */
   maxWin(outcome: O): number;
@@ -71,6 +72,9 @@ export interface PlayEngine<C = any, O = any, P = any> {
   /** Bonus rounds more often (games/shared/holdDraw.ts MoreBonus); null for this stake (e.g. a buy). */
   moreBonus?(options: P): MoreBonus | null;
   build(outcome: O, bet: number, config: C, options: P): BuiltSpin;
+  /** A game whose rounds leave something for the player's next one (a Keno card's bonus): what this round
+   * leaves, null for nothing. Kept by the server (models/PlayerCarry.ts) and given to `stake`. */
+  carry?(outcome: O): unknown;
 }
 
 /** The bet asked for, if the game has it. */

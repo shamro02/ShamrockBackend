@@ -16,7 +16,7 @@ export interface RoundEngineSpec<C, O, P> {
   gameId: string;
   betLevels: readonly number[];
   config(saved: unknown): C;
-  stake?(config: C, body: Record<string, unknown>, userId: string): Stake<P>;
+  stake?(config: C, body: Record<string, unknown>, userId: string, carried?: unknown): Stake<P>;
   /** Draws the spin and, if it starts one, its whole round. */
   draw(config: C, bet: number, options: P): O;
   /** Everything the outcome pays, the round included. */
@@ -29,6 +29,8 @@ export interface RoundEngineSpec<C, O, P> {
   loss?(config: C, bet: number, options: P): O;
   /** The spins one after the other: the paid one, then the round's. */
   play(config: C, bet: number, outcome: O): PlayedSpin[];
+  /** What the round leaves for the player's next one (playEngine.ts). */
+  carry?(outcome: O): unknown;
 }
 
 const LOSS_DRAWS = 5000;
@@ -44,6 +46,7 @@ export function createRoundEngine<C, O, P = unknown>(spec: RoundEngineSpec<C, O,
     maxWin: spec.winOf,
     isBonus: spec.startsRound,
     moreBonus: spec.moreBonus,
+    carry: spec.carry,
     loss(config, bet, options) {
       if (spec.loss) return spec.loss(config, bet, options);
       for (let i = 0; i < LOSS_DRAWS; i++) {

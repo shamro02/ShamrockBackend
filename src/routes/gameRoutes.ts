@@ -55,6 +55,10 @@ import superNovaKenoRoutes from "../games/SuperNovaKeno/routes";
 import { superNovaKenoMeta } from "../games/SuperNovaKeno/meta";
 import zeusVsHadesRoutes from "../games/ZeusVsHades/routes";
 import { zeusVsHadesMeta } from "../games/ZeusVsHades/meta";
+import ultimateKenoRoutes from "../games/UltimateKeno/routes";
+import { ultimateKenoMeta } from "../games/UltimateKeno/meta";
+import gemTempleRoutes from "../games/GemTemple/routes";
+import { gemTempleMeta } from "../games/GemTemple/meta";
 import fishGameRoutes from "../games/FishGame/routes";
 import { fishGameMeta } from "../games/FishGame/meta";
 import { holdForPlayer } from "../services/houseHold";
@@ -84,7 +88,9 @@ const games = [
   { meta: hexaKenoMeta, router: hexaKenoRoutes },
   { meta: superKenoBallsMeta, router: superKenoBallsRoutes },
   { meta: superNovaKenoMeta, router: superNovaKenoRoutes },
+  { meta: ultimateKenoMeta, router: ultimateKenoRoutes },
   { meta: zeusVsHadesMeta, router: zeusVsHadesRoutes },
+  { meta: gemTempleMeta, router: gemTempleRoutes },
   { meta: fishGameMeta, router: fishGameRoutes },
 ];
 

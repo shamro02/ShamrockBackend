@@ -46,6 +46,9 @@ export interface IGameRound {
   rows: RoundRow[];
   /** Something only one round may use (Stake.once). */
   once?: string;
+  /** What it leaves for the player's next round of the game (PlayEngine.carry); null: nothing. Missing: the
+   * game has no such thing. */
+  carry?: unknown;
   /** What the browser shows: reels etc. */
   view: Record<string, unknown>;
   reelSymbols: string[][];
@@ -81,6 +84,7 @@ const gameRoundSchema = new Schema<IGameRound>(
     win: { type: Number, default: 0 },
     rows: { type: [{ _id: false, historyId: Schema.Types.ObjectId, win: Number, reelSymbols: [[String]] }], default: [] },
     once: { type: String },
+    carry: { type: Schema.Types.Mixed },
     view: { type: Schema.Types.Mixed, default: {} },
     reelSymbols: { type: [[String]], default: [] },
     funding: { type: String, enum: ["hold", "boost"], default: "hold" },

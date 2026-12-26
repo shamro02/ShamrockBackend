@@ -2,6 +2,7 @@ import { Types } from "mongoose";
 import { GameRound, type IGameRound, type RoundOffer } from "../models/GameRound";
 import { SpinHistory } from "../models/SpinHistory";
 import { User } from "../models/User";
+import { PlayerCarry } from "../models/PlayerCarry";
 import { ClientRtpConfig } from "../models/ClientRtpConfig";
 import { VendorRtpConfig } from "../models/VendorRtpConfig";
 import { emitSpinEvent } from "../realtime/eventBus";
@@ -300,6 +301,49 @@ async function recordSpins(round: IGameRound, paid: Paid): Promise<void> {
   for (let i = 0; i < writes.length; i += ROWS_AT_ONCE) await Promise.all(writes.slice(i, i + ROWS_AT_ONCE).map((w) => w()));
 }
 
+// --- What a round leaves for the player's next one (PlayEngine.carry) ---------------------------------
+
+/** As saved, for fast spins (which don't read the database). Not in here: not known, so the next spin goes
+ * the normal way. */
+const carried = new Map<string, unknown>();
+const MAX_CARRIED = 20_000;
+const carryKey = (userId: string, gameId: string) => `${userId}:${gameId}`;
+
+function rememberCarried(key: string, data: unknown): void {
+  if (carried.size >= MAX_CARRIED && !carried.has(key)) carried.clear();
+  carried.set(key, data);
+}
+
+async function readCarried(engine: PlayEngine, userId: string): Promise<unknown> {
+  if (!engine.carry) return null;
+  const key = carryKey(userId, engine.gameId);
+  const data = (await PlayerCarry.findById(key).lean())?.data ?? null;
+  rememberCarried(key, data);
+  return data;
+}
+
+/** Saves what a paid round leaves. Safe to repeat; a round finished late never replaces a newer one's. */
+async function saveCarried(round: IGameRound): Promise<void> {
+  if (round.carry === undefined) return;
+  const key = carryKey(String(round.userId), round.gameId);
+  carried.delete(key); // if saving fails, the old one must not be played again from memory
+  try {
+    await PlayerCarry.updateOne({ _id: key, at: { $lte: round.createdAt } }, { $set: { data: round.carry, at: round.createdAt } }, { upsert: true });
+  } catch (err: any) {
+    if (err?.code === 11000) return; // a newer round's is saved
+    throw err;
+  }
+  rememberCarried(key, round.carry);
+}
+
+/** What's waiting for the player's next round, for the game to show as it opens. */
+export function carriedFor(engine: PlayEngine, userId: string): Promise<unknown> {
+  return oneAtATime(userId, async () => {
+    await finishOpen(userId, engine.gameId);
+    return readCarried(engine, userId);
+  });
+}
+
 // --- Finishing a round (also used by the sweeper) ---------------------------------------------------
 
 /** Moves the balance for a decided round (−bet +win). The balance was spent elsewhere at the same
@@ -329,6 +373,7 @@ async function finishSpin(round: IGameRound): Promise<IGameRound> {
 /** A paid round's records: its spin history rows, then the round itself marked done (or bonus). Safe to
  * repeat: every row has a fixed id, and the round only moves on from "decided". */
 async function closeRound(round: IGameRound, paid: Paid): Promise<IGameRound> {
+  await saveCarried(round);
   await recordSpins(round, paid);
   const open = !!round.bonus;
   const set = {
@@ -619,7 +664,9 @@ function fastSpin(engine: PlayEngine, userId: string, id: string, body: Record<s
   if (!noOldReward.has(userId)) return null;
   const config = keptConfig(engine, game.vendorId);
   if (config === undefined) return null;
-  const stake = stakeFor(engine, config, userId, body);
+  const key = carryKey(userId, engine.gameId);
+  if (engine.carry && !carried.has(key)) return null;
+  const stake = stakeFor(engine, config, userId, body, carried.get(key));
   // not enough balance: the normal way says so, with the balance as saved
   if (stake.once || player.balance < stake.cost - 1e-6) return null;
   const snap = snapshotFromCopy(hold, game.vendorId, game.rtpPercent);
@@ -644,7 +691,7 @@ function fastSpin(engine: PlayEngine, userId: string, id: string, body: Record<s
     if (!takeFromCopy(hold, snap, cost, aside)) continue;
     notePlayed(ctx, engine.maxWin(outcome));
 
-    const round = newRound(engine, userId, id, snap, stake, built, offers, reserved);
+    const round = newRound(engine, userId, id, snap, stake, built, offers, reserved, engine.carry?.(outcome));
     player.balance = cents(player.balance - cost + built.win);
     const answer = spinAnswer({ ...round, balanceAfter: player.balance });
     keepAnswer(player, id, answer);
@@ -703,7 +750,7 @@ export function startFastSpinSaving(): Promise<void> {
 
 /** What the player asked to play, checked against the game as it is now. `balance`: already read. */
 async function stakeOf(engine: PlayEngine, config: unknown, userId: string, body: Record<string, unknown>, balance?: number): Promise<Stake> {
-  const stake = stakeFor(engine, config, userId, body);
+  const stake = stakeFor(engine, config, userId, body, await readCarried(engine, userId));
   if (balance === undefined) {
     const user = await User.findById(userId).select("balance").lean();
     if (!user) throw new PlayError(404, "User not found");
@@ -714,10 +761,10 @@ async function stakeOf(engine: PlayEngine, config: unknown, userId: string, body
 }
 
 /** What the player asked to play, checked against the game (not against the balance). */
-function stakeFor(engine: PlayEngine, config: unknown, userId: string, body: Record<string, unknown>): Stake {
+function stakeFor(engine: PlayEngine, config: unknown, userId: string, body: Record<string, unknown>, left: unknown): Stake {
   let stake: Stake;
   try {
-    if (engine.stake) stake = engine.stake(config, body, userId);
+    if (engine.stake) stake = engine.stake(config, body, userId, left);
     else {
       const bet = betLevelOf(engine.betLevels, body.betAmount);
       stake = { bet, cost: bet };
@@ -773,7 +820,7 @@ async function decide(
     if (!(await takeFromHold(snap, engine.gameId, userId, cost, aside, later))) continue;
     notePlayed(ctx, engine.maxWin(outcome));
 
-    const round = newRound(engine, userId, id, snap, stake, built, offers, reserved);
+    const round = newRound(engine, userId, id, snap, stake, built, offers, reserved, engine.carry?.(outcome));
     try {
       await GameRound.create(round);
       return round;
@@ -800,7 +847,9 @@ function newRound(
   stake: Stake,
   built: BuiltSpin,
   offers: RoundOffer[] | undefined,
-  reserved: number
+  reserved: number,
+  /** What it leaves for the next round (undefined: a game without that). */
+  carry: unknown
 ): IGameRound {
   const now = new Date();
   return {
@@ -814,6 +863,7 @@ function newRound(
     win: built.win,
     rows: (built.rows ?? []).slice(1).map((r) => ({ historyId: new Types.ObjectId(), ...r })),
     ...(stake.once ? { once: stake.once } : {}),
+    ...(carry !== undefined ? { carry } : {}),
     view: built.view,
     reelSymbols: built.reelSymbols,
     funding: snap.boost ? "boost" : "hold",
