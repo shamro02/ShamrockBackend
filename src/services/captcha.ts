@@ -11,8 +11,9 @@ import svgCaptcha from "svg-captcha";
  * once (right or wrong, it's used up) and expires after 2 minutes. Kept in memory: a restart just
  * means "get a new code".
  *
- * The code: one capital letter, then 4 digits — mostly two doubled pairs (A7733, R8899), sometimes
- * a straight run (A4567). Drawn white on the login form's blue, one space after the letter and two between the digits, the
+ * The code: one letter, then 4 digits — mostly two doubled pairs (A7733, R8899), sometimes
+ * a straight run (A4567). The letter is drawn capital or small at random (A7733 / a7733); the answer
+ * is accepted in either case (a shown "A" may be typed "a", a shown "a" may be typed "A"). Drawn white on the login form's blue, one space after the letter and two between the digits, the
  * letter in Source Sans 3 SemiBold and the digits in Source Code Pro SemiBold (sibling Adobe designs) (backEnd/fonts, OFL licence).
  */
 
@@ -20,6 +21,8 @@ const TTL_MS = 2 * 60_000;
 const MAX_KEPT = 5000;
 /** capitals without the look-alikes of 1 and 0 (I, L, O) */
 const LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ";
+/** share of codes whose letter is drawn small (the rest capital) — the answer ignores case */
+const SMALL_SHARE = 0.5;
 /** share of codes whose digits are two doubled pairs (the rest are a straight run) */
 const DOUBLED_SHARE = 0.7;
 
@@ -51,9 +54,11 @@ function loadFont(file: string): GlyphFont | null {
 const DIGIT_FONT = loadFont("SourceCodePro-Semibold.ttf");
 const LETTER_FONT = loadFont("SourceSans3-Semibold.ttf") ?? DIGIT_FONT;
 
-/** A new code: e.g. A7733 (doubled pairs) or A4567 (a run). */
+/** A new code as it is drawn: e.g. A7733 / a7733 (doubled pairs) or A4567 / a4567 (a run). */
 function makeCode(): string {
-  const letter = LETTERS[randomInt(LETTERS.length)];
+  const capital = LETTERS[randomInt(LETTERS.length)];
+  // capital or small (LETTERS has no I, L, O — so no i, l, o either: nothing looks like 1 or 0)
+  const letter = Math.random() < SMALL_SHARE ? capital.toLowerCase() : capital;
   let digits: string;
   if (Math.random() < DOUBLED_SHARE) {
     const a = randomInt(10);
@@ -102,13 +107,14 @@ function prune(now: number): void {
 export function createCaptcha(): { id: string; svg: string } {
   const now = Date.now();
   prune(now);
-  const code = makeCode();
+  const shown = makeCode();
   const id = randomUUID();
-  codes.set(id, { code, expires: now + TTL_MS });
-  return { id, svg: drawCode(code) };
+  // kept in capitals: the check ignores the case the letter was drawn (or typed) in
+  codes.set(id, { code: shown.toUpperCase(), expires: now + TTL_MS });
+  return { id, svg: drawCode(shown) };
 }
 
-/** Is `typed` the code with this id? Spaces are ignored. Used up either way. */
+/** Is `typed` the code with this id? Spaces and capital / small letters are ignored. Used up either way. */
 export function checkCaptcha(id: unknown, typed: unknown): boolean {
   if (typeof id !== "string" || typeof typed !== "string") return false;
   const c = codes.get(id);
