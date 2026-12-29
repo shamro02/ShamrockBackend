@@ -66,11 +66,30 @@ function targetOf(doc: ActiveDoc): number | null {
   return typeof t === "number" ? t : null;
 }
 
+/** "YYYY-MM-DD" → that day's local midnight, or null when it isn't a real date. */
+function parseDay(v: unknown): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v ?? ""));
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]) ? d : null;
+}
+
+/**
+ * GET /api/admin/vendors/pools?range=today|week|month|all
+ * or ?from=YYYY-MM-DD&to=YYYY-MM-DD (a custom date range, both days included; overrides range).
+ */
 export async function getVendorPools(req: Request, res: Response): Promise<void> {
   const range = (["today", "week", "month", "all"].includes(String(req.query.range)) ? req.query.range : "today") as Range;
-  const start = rangeStart(range);
-  const spinMatch: Record<string, unknown> = start ? { createdAt: { $gte: start } } : {};
-  const tigerStrikeMatch: Record<string, unknown> = start ? { startedAt: { $gte: start } } : {};
+  const from = parseDay(req.query.from);
+  const toDay = parseDay(req.query.to);
+  const custom = from !== null && toDay !== null && from <= toDay;
+  const start = custom ? from : rangeStart(range);
+  // end is exclusive: the day after "to"
+  const end = custom ? new Date(toDay.getFullYear(), toDay.getMonth(), toDay.getDate() + 1) : null;
+  const between = (field: string): Record<string, unknown> =>
+    start || end ? { [field]: { ...(start ? { $gte: start } : {}), ...(end ? { $lt: end } : {}) } } : {};
+  const spinMatch = between("createdAt");
+  const tigerStrikeMatch = between("startedAt");
 
   const [vendors, spinRows, spinPlayers, tigerStrikeRows, tigerStrikePlayers, shared, own, tigerStrikeShared] = await Promise.all([
     User.find({ role: "vendor" }).select("username fullName disabled deletedAt blockedGames").sort({ createdAt: -1 }).lean(),
@@ -204,6 +223,7 @@ export async function getVendorPools(req: Request, res: Response): Promise<void>
 
   res.json({
     range,
+    ...(custom ? { from: req.query.from, to: req.query.to } : {}),
     vendors: vendorRows,
     unassigned: games.has("") ? pool("") : null,
     totals: finish(all),

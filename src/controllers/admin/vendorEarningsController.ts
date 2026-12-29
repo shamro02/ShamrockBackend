@@ -43,13 +43,31 @@ interface Sums {
 }
 const empty = (): Sums => ({ wagered: 0, won: 0, rewards: 0, spins: 0 });
 
-/** GET /api/admin/earnings/vendors?range=today|week|month|year|all */
+/** "YYYY-MM-DD" → that day's local midnight, or null when missing or not a real date. */
+function parseDay(v: unknown): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v ?? ""));
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]) ? d : null;
+}
+
+/**
+ * GET /api/admin/earnings/vendors?range=today|week|month|year|all
+ * or ?from=YYYY-MM-DD&to=YYYY-MM-DD (a custom date range, both days included; overrides range).
+ */
 export async function getVendorEarnings(req: Request, res: Response): Promise<void> {
   if (req.staff?.role !== "admin") return void res.status(403).json({ error: "Admin access required" });
   const range = (["today", "week", "month", "year", "all"].includes(String(req.query.range)) ? req.query.range : "month") as Range;
-  const start = rangeStart(range);
-  const spinMatch: Record<string, unknown> = start ? { createdAt: { $gte: start } } : {};
-  const tigerStrikeMatch: Record<string, unknown> = start ? { startedAt: { $gte: start } } : {};
+  const from = parseDay(req.query.from);
+  const toDay = parseDay(req.query.to);
+  const custom = from !== null && toDay !== null && from <= toDay;
+  const start = custom ? from : rangeStart(range);
+  // end is exclusive: the day after "to"
+  const end = custom ? new Date(toDay.getFullYear(), toDay.getMonth(), toDay.getDate() + 1) : null;
+  const between = (field: string): Record<string, unknown> =>
+    start || end ? { [field]: { ...(start ? { $gte: start } : {}), ...(end ? { $lt: end } : {}) } } : {};
+  const spinMatch = between("createdAt");
+  const tigerStrikeMatch = between("startedAt");
 
   const [vendors, playerCounts, spinRows, spinPlayers, tigerStrikeRows] = await Promise.all([
     User.find({ role: "vendor", deletedAt: null }).select("username fullName vendorBalance disabled").sort({ createdAt: -1 }).lean(),
@@ -180,6 +198,7 @@ export async function getVendorEarnings(req: Request, res: Response): Promise<vo
   );
   res.json({
     range,
+    ...(custom ? { from: req.query.from, to: req.query.to } : {}),
     totals: { wagered: round(sum.wagered), won: round(sum.won), rewards: round(sum.rewards), net: round(sum.net) },
     vendors: rows,
   });

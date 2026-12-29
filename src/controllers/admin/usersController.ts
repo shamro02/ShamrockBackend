@@ -8,7 +8,7 @@ import { SpinHistory } from "../../models/SpinHistory";
 import { ForcedOutcome } from "../../models/ForcedOutcome";
 import { generateNumericCode } from "../../utils/generateCredentials";
 import { USERNAME_RE, USERNAME_RULE, USERNAME_TAKEN, isUsernameTaken, retireUsername } from "../../utils/usernames";
-import { isOnline } from "../../realtime/presence";
+import { isOnline, listOnlineUserIds } from "../../realtime/presence";
 import { inGameOf, PLAYER_IN_GAME_ERROR } from "../../realtime/inGame";
 import { emitBalanceEvent } from "../../realtime/eventBus";
 import { env } from "../../config/env";
@@ -51,6 +51,23 @@ async function generateUniqueUsername(): Promise<string> {
 const PLAYERS_PAGE_SIZE = 10;
 const PLAYERS_PAGE_MAX = 200;
 
+/** "YYYY-MM-DD" → that day's local midnight, or null when missing or not a real date. */
+function parseDay(v: unknown): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v ?? ""));
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]) ? d : null;
+}
+
+/** ?sort= keys the Players table can order by (anything else = newest first). */
+const PLAYER_SORTS: Record<string, string> = {
+  username: "username",
+  nickname: "fullName",
+  balance: "balance",
+  status: "disabled",
+  joined: "createdAt",
+};
+
 export async function listUsers(req: Request, res: Response): Promise<void> {
   const status = String(req.query.status ?? "active");
   // active = not deleted (switched-off players too) · enabled = not deleted and not switched off
@@ -69,7 +86,22 @@ export async function listUsers(req: Request, res: Response): Promise<void> {
   // ?q= — part of the username (case ignored)
   const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 64) : "";
   const search = q ? { username: { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" } } : {};
-  const query = { ...filter, ...playerScope(req.staff!), ...vendorFilter, ...search };
+  // ?online=online|offline — who is connected right now
+  const onlineWanted = req.query.online === "online" || req.query.online === "offline" ? String(req.query.online) : null;
+  const onlineIds = onlineWanted ? listOnlineUserIds().filter((id) => Types.ObjectId.isValid(id)).map((id) => new Types.ObjectId(id)) : [];
+  const onlineFilter = onlineWanted ? { _id: onlineWanted === "online" ? { $in: onlineIds } : { $nin: onlineIds } } : {};
+  // ?from= / ?to= (YYYY-MM-DD, both days included) — when the player joined
+  const from = parseDay(req.query.from);
+  const to = parseDay(req.query.to);
+  const joined =
+    from || to
+      ? { createdAt: { ...(from ? { $gte: from } : {}), ...(to ? { $lt: new Date(to.getFullYear(), to.getMonth(), to.getDate() + 1) } : {}) } }
+      : {};
+  const query = { ...filter, ...playerScope(req.staff!), ...vendorFilter, ...search, ...onlineFilter, ...joined };
+  // ?sort= &dir=asc|desc
+  const sortField = PLAYER_SORTS[String(req.query.sort)];
+  const sortDir = req.query.dir === "asc" ? 1 : -1;
+  const order: Record<string, 1 | -1> = sortField ? { [sortField]: sortDir, _id: -1 } : { createdAt: -1, _id: -1 };
 
   // ?page= (from 1) — one page of players plus the total; without it, every player (other pages
   // such as the Jackpot, Player Rewards and Vendor Report lists use that).
@@ -79,7 +111,7 @@ export async function listUsers(req: Request, res: Response): Promise<void> {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const page = paged ? Math.min(pages, Math.max(1, Math.floor(Number(req.query.page)) || 1)) : 1;
 
-  let find = User.find(query).sort({ createdAt: -1, _id: -1 }).select("-passwordHash +passwordEncrypted");
+  let find = User.find(query).sort(order).select("-passwordHash +passwordEncrypted");
   if (paged) find = find.skip((page - 1) * pageSize).limit(pageSize);
   const users = await find;
   // The Vendor each player belongs to, by username (for the Players table).

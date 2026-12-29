@@ -32,7 +32,24 @@ function rangeStart(range: string): Date | null {
   return d;
 }
 
-/** GET /api/admin/hold-report?vendor=<id|none>&range=today|7d|30d|all */
+/** "YYYY-MM-DD" → that day's local midnight, or null when it isn't a real date. */
+function parseDay(v: unknown): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v ?? ""));
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]) ? d : null;
+}
+
+/** ?from=YYYY-MM-DD&to=YYYY-MM-DD (both days included) → [start, end) — or null when not given / not valid. */
+function customRange(q: Record<string, unknown>): { start: Date; end: Date } | null {
+  const from = parseDay(q.from);
+  const to = parseDay(q.to);
+  if (!from || !to || from > to) return null;
+  return { start: from, end: new Date(to.getFullYear(), to.getMonth(), to.getDate() + 1) };
+}
+
+/** GET /api/admin/hold-report?vendor=<id|none>&range=today|7d|30d|all
+ *  or …&from=YYYY-MM-DD&to=YYYY-MM-DD (a custom date range, both days included; overrides range). */
 router.get(
   "/",
   asyncHandler(async (req, res) => {
@@ -40,7 +57,10 @@ router.get(
     const options = [...vendors.map((v) => ({ vendorKey: String(v._id), vendor: v.username })), { vendorKey: NO_VENDOR, vendor: "No vendor" }];
     const vendorKey = typeof req.query.vendor === "string" && options.some((o) => o.vendorKey === req.query.vendor) ? req.query.vendor : options[0].vendorKey;
     const range = typeof req.query.range === "string" && req.query.range in RANGES ? req.query.range : "today";
-    const since = rangeStart(range);
+    const custom = customRange(req.query as Record<string, unknown>);
+    const since = custom ? custom.start : rangeStart(range);
+    const until = custom ? custom.end : null;
+    const between = (): Record<string, Date> => ({ ...(since ? { $gte: since } : {}), ...(until ? { $lt: until } : {}) });
     const vendorId = vendorKey === NO_VENDOR ? null : new Types.ObjectId(vendorKey);
 
     // --- the hold now ---------------------------------------------------------------------------
@@ -78,7 +98,7 @@ router.get(
 
     // --- finished phases ------------------------------------------------------------------------
     const logMatch: Record<string, unknown> = { vendorKey };
-    if (since) logMatch.endedAt = { $gte: since };
+    if (since || until) logMatch.endedAt = between();
     const logs = await HoldCycleLog.find(logMatch).sort({ endedAt: -1 }).limit(500).lean();
     // one row per segment (all HOLD_STAGE_COUNT, even before a vendor has saved them all)
     const perStage = Array.from({ length: HOLD_STAGE_COUNT }, (_, i) => i + 1).map((stage) => ({ stage, collects: 0, releases: 0, collected: 0, released: 0, toHouse: 0, fromHouse: 0 }));
@@ -114,7 +134,7 @@ router.get(
 
     // --- spins in the range ---------------------------------------------------------------------
     const spinMatch: Record<string, unknown> = { vendorId };
-    if (since) spinMatch.createdAt = { $gte: since };
+    if (since || until) spinMatch.createdAt = between();
     const [spinRow] = await SpinHistory.aggregate<{ spins: number; wagered: number; won: number; wins: number; players: string[] }>([
       { $match: spinMatch },
       {
