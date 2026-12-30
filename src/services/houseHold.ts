@@ -172,7 +172,7 @@ export async function startDefaultHold(vendorId: Types.ObjectId): Promise<void> 
 // Two pools per Vendor (all its games):
 //   benchmark pool  = bets − wins − the house hold pool: the money in play, what players can win;
 //   house hold pool = `vendorShareTaken` (its name from before): what the house has kept, out of play.
-// The benchmark pool runs through HOLD_STAGE_COUNT segments, then segment 1 again:
+// The benchmark pool runs through its segments (HOLD_STAGE_COUNT, plus any the admin added), then segment 1 again:
 //   collect: until the benchmark pool holds the segment's collect amount — what was carried in counts
 //            (carried in as much or more → nothing to collect). The games play near its collectRtp;
 //   release: exactly the segment's release amount is paid back, near its releaseRtp — never more,
@@ -192,7 +192,9 @@ export interface HoldStage {
   percent?: number | null;
 }
 
+/** The standard segments every setting has; the admin can add more after them, up to MAX_HOLD_STAGES. */
 export const HOLD_STAGE_COUNT = 7;
+export const MAX_HOLD_STAGES = 20;
 export const DEFAULT_HOLD_STAGES: HoldStage[] = [
   { collect: 20, release: 35, collectRtp: 60, releaseRtp: 100, percent: 100 },
   { collect: 50, release: 40, collectRtp: 60, releaseRtp: 100, percent: 100 },
@@ -230,7 +232,7 @@ export function impliedHousePercent(stages: HoldStage[]): number {
 /** The segments a setting plays: as saved (settings saved with fewer segments, from before there
  * were HOLD_STAGE_COUNT, keep playing those until the admin saves all HOLD_STAGE_COUNT), or the defaults when it has none. */
 export function savedStages(stages: HoldStage[] | null | undefined): HoldStage[] {
-  return Array.isArray(stages) && stages.length > 0 && stages.length <= HOLD_STAGE_COUNT ? stages : DEFAULT_HOLD_STAGES;
+  return Array.isArray(stages) && stages.length > 0 && stages.length <= MAX_HOLD_STAGES ? stages : DEFAULT_HOLD_STAGES;
 }
 /** While releasing, one paid spin never wins more than this % of the segment's release amount (e.g.
  * 20% of $120 = $24), nor more than is left to release — so it spreads over many spins and players. */
@@ -421,7 +423,7 @@ async function syncCycle(
 ): Promise<{ cycle: HoldCycle; pool: number; house: number }> {
   let doc: CycleDoc | null = start;
   // a pool that's carried past several amounts moves through them one at a time
-  for (let step = 0; step < HOLD_STAGE_COUNT * 2 && doc; step++) {
+  for (let step = 0; step < rules.stages.length * 2 && doc; step++) {
     const current = cycleOf(rules, doc);
     const pool = holdPool(doc);
     const { next, toHouse } = nextCycle(rules, current, pool, houseHoldPool(doc));
@@ -518,7 +520,7 @@ export function holdCommit(info: HoldInfo, betAmount: number, winAmount: number)
   if (!info.hold) return;
   const h = info.hold;
   h.pool = round4(h.pool + betAmount - winAmount);
-  for (let step = 0; step < HOLD_STAGE_COUNT * 2; step++) {
+  for (let step = 0; step < h.stages.length * 2; step++) {
     const { next, toHouse } = nextCycle(h, h, h.pool, h.house);
     if (next === h || (next.stage === h.stage && next.phase === h.phase && next.mark === h.mark)) break;
     h.pool = round4(h.pool - toHouse);
