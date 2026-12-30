@@ -18,15 +18,38 @@ function rangeStart(range: Range): { start: Date; bucketUnit: "hour" | "day" | "
   }
 }
 
+/** "YYYY-MM-DD" → that day's local midnight, or null when missing or not a real date. */
+function parseDay(v: unknown): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v ?? ""));
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]) ? d : null;
+}
+
+/**
+ * GET /api/admin/earnings?range=today|week|month|year[&gameId=]
+ * or ?from=YYYY-MM-DD&to=YYYY-MM-DD (a custom range, both days included; overrides range) — points
+ * per hour up to 2 days, per day up to ~3 months, per month beyond.
+ */
 export async function getEarnings(req: Request, res: Response): Promise<void> {
   const range = (["today", "week", "month", "year"].includes(String(req.query.range))
     ? req.query.range
     : "today") as Range;
 
-  const { start, bucketUnit } = rangeStart(range);
+  const from = parseDay(req.query.from);
+  const toDay = parseDay(req.query.to);
+  const custom = from !== null && toDay !== null && from <= toDay;
+  const end = custom ? new Date(toDay.getFullYear(), toDay.getMonth(), toDay.getDate() + 1) : new Date();
+  const days = custom ? (end.getTime() - from.getTime()) / 864e5 : 0;
+  const { start, bucketUnit } = custom
+    ? { start: from, bucketUnit: (days <= 2 ? "hour" : days <= 93 ? "day" : "month") as "hour" | "day" | "month" }
+    : rangeStart(range);
   const gameId = typeof req.query.gameId === "string" && req.query.gameId ? req.query.gameId : undefined;
   // a Vendor: only its own players' spins
-  const match: Record<string, unknown> = { createdAt: { $gte: start }, ...(await userIdScope(req.staff!)) };
+  const match: Record<string, unknown> = {
+    createdAt: custom ? { $gte: start, $lt: end } : { $gte: start },
+    ...(await userIdScope(req.staff!)),
+  };
   if (gameId) match.gameId = gameId;
 
   const [series, summaryAgg] = await Promise.all([
@@ -72,6 +95,11 @@ export async function getEarnings(req: Request, res: Response): Promise<void> {
 
   res.json({
     range,
+    ...(custom ? { from: req.query.from, to: req.query.to } : {}),
+    // the period and the size of each point (so the chart can show the whole period)
+    start: start.toISOString(),
+    end: end.toISOString(),
+    bucketUnit,
     gameId: gameId ?? null,
     series,
     summary: {

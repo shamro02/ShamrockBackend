@@ -113,10 +113,29 @@ function parseRange(value: unknown): Range {
   return (["today", "week", "month", "all"].includes(String(value)) ? value : "today") as Range;
 }
 
-function sessionMatch(range: Range): Record<string, unknown> {
-  const start = rangeStart(range);
+/** "YYYY-MM-DD" → that day's local midnight, or null when it isn't a real date. */
+function parseDay(v: unknown): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v ?? ""));
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]) ? d : null;
+}
+
+/** ?from=YYYY-MM-DD&to=YYYY-MM-DD (both days included) → [start, end) — or null when not given / not valid. */
+function customRange(q: Record<string, unknown>): { start: Date; end: Date } | null {
+  const from = parseDay(q.from);
+  const to = parseDay(q.to);
+  if (!from || !to || from > to) return null;
+  return { start: from, end: new Date(to.getFullYear(), to.getMonth(), to.getDate() + 1) };
+}
+
+/** The sessions started in the range — or in ?from / ?to (both days included), which override it. */
+function sessionMatch(range: Range, query: Record<string, unknown> = {}): Record<string, unknown> {
+  const custom = customRange(query);
+  const start = custom ? custom.start : rangeStart(range);
   const match: Record<string, unknown> = { gameId: tigerStrikeMeta.id };
-  if (start) match.startedAt = { $gte: start };
+  if (custom) match.startedAt = { $gte: custom.start, $lt: custom.end };
+  else if (start) match.startedAt = { $gte: start };
   return match;
 }
 
@@ -125,7 +144,7 @@ function sessionMatch(range: Range): Record<string, unknown> {
  * will swing well away from the target. */
 export async function getTigerStrikeStats(req: Request, res: Response): Promise<void> {
   const range = parseRange(req.query.range);
-  const match = sessionMatch(range);
+  const match = sessionMatch(range, req.query as Record<string, unknown>);
 
   const [rows, sessionCounts]: [
     { _id: string; hits: number; kills: number; wagered: number; paidOut: number }[],
@@ -196,7 +215,7 @@ export async function listTigerStrikeSessions(req: Request, res: Response): Prom
   const limit = Math.min(MAX_SESSION_LIMIT, Math.max(1, Number(req.query.limit) || DEFAULT_SESSION_LIMIT));
 
   // a Vendor sees only its own players' visits
-  const sessions = await TigerStrikeSession.find({ ...sessionMatch(range), ...(await userIdScope(req.staff!)) })
+  const sessions = await TigerStrikeSession.find({ ...sessionMatch(range, req.query as Record<string, unknown>), ...(await userIdScope(req.staff!)) })
     .sort({ startedAt: -1 })
     .limit(limit)
     .populate<{ userId: { _id: unknown; username: string } | null }>("userId", "username")
