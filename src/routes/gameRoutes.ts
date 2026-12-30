@@ -63,6 +63,8 @@ import goldenDragonRoutes from "../games/GoldenDragon/routes";
 import { goldenDragonMeta } from "../games/GoldenDragon/meta";
 import hot7Routes from "../games/Hot7/routes";
 import { hot7Meta } from "../games/Hot7/meta";
+import milkyMoolahRoutes from "../games/MilkyMoolah/routes";
+import { milkyMoolahMeta } from "../games/MilkyMoolah/meta";
 import tigerStrikeRoutes from "../games/TigerStrike/routes";
 import { tigerStrikeMeta } from "../games/TigerStrike/meta";
 import { holdForPlayer } from "../services/houseHold";
@@ -97,6 +99,7 @@ const games = [
   { meta: gemTempleMeta, router: gemTempleRoutes },
   { meta: goldenDragonMeta, router: goldenDragonRoutes },
   { meta: hot7Meta, router: hot7Routes },
+  { meta: milkyMoolahMeta, router: milkyMoolahRoutes },
   { meta: tigerStrikeMeta, router: tigerStrikeRoutes },
 ];
 

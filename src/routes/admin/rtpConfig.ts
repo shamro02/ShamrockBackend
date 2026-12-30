@@ -33,6 +33,7 @@ export const SERVER_RTP_CONFIG_GAMES = new Set([
   "gem-temple",
   "golden-dragon",
   "hot-7",
+  "milky-moolah",
   "ultimate-keno",
   "keno",
 ]);
