@@ -10,6 +10,7 @@ import {
   impliedHousePercent,
   scaleReleases,
   HOLD_STAGE_COUNT,
+  MAX_HOLD_STAGES,
   savedStages,
   PAY_SPIN_CAP_PERCENT,
   PAY_SPIN_MIN_BET_X,
@@ -25,7 +26,7 @@ import {
 
 /**
  * Dashboard → Game Hold (Super Admin only — mounted behind requireAdminStaff): EACH Vendor has its
- * own setting — normal play, or Game Hold mode with its own HOLD_STAGE_COUNT (7) segments (collect to $ / release $ /
+ * own setting — normal play, or Game Hold mode with its own segments (HOLD_STAGE_COUNT = 7, plus added ones up to MAX_HOLD_STAGES) (collect to $ / release $ /
  * collect and release RTP / % of what's left to the house hold pool, played in turn and then from
  * segment 1 again) — for its benchmark pool (all its games; every game keeps its own RTP). Players
  * without a Vendor ("none") have one too. Saved on the Vendor's hold (models/VendorGameHold.ts
@@ -58,7 +59,7 @@ const rowOf = (vendorKey: string, vendor: string, doc: HoldDoc) => {
     /** bets × each game's RTP − wins: what normal play can still pay */
     payable: round(doc.payable),
     phase: doc.phase ?? "collect",
-    /** Game Hold mode on: the segment (1-7), and how far its current phase has got. */
+    /** Game Hold mode on: the segment (from 1), and how far its current phase has got. */
     cycle:
       rules && cycle && progress
         ? {
@@ -105,13 +106,15 @@ router.get(
       paySpinMinBetX: PAY_SPIN_MIN_BET_X,
       /** What the dashboard's Default button fills in. */
       defaults: DEFAULTS,
+      /** The most segments a setting can have. */
+      maxSegments: MAX_HOLD_STAGES,
       // players without a Vendor only when there are any bets (or a setting) for them
       vendors: rows.filter((r) => r.vendorKey !== NO_VENDOR || r.hold !== 0 || r.payable !== 0 || r.setting.enabled),
     });
   })
 );
 
-/** PUT /api/admin/game-hold/:vendorKey { enabled, housePercent, stages: [{ collect, release, collectRtp, releaseRtp }] × 7 }
+/** PUT /api/admin/game-hold/:vendorKey { enabled, housePercent, stages: [{ collect, release, collectRtp, releaseRtp }] × 7 to 20 }
  * — the releases are scaled to (100 − housePercent)% of the collects; every segment's % to house is 100.
  * — changing only RTPs or percents keeps the segment the pool is in (they apply right away).
  * — vendorKey is the Vendor's id, or "none" for players without a Vendor. */
@@ -142,7 +145,9 @@ router.put(
     if (!Number.isFinite(housePercent) || housePercent < 0 || housePercent >= 100) {
       return void res.status(400).json({ error: "The house % must be from 0 to below 100" });
     }
-    if (stages.length !== HOLD_STAGE_COUNT) return void res.status(400).json({ error: `There must be ${HOLD_STAGE_COUNT} segments` });
+    if (stages.length < HOLD_STAGE_COUNT || stages.length > MAX_HOLD_STAGES) {
+      return void res.status(400).json({ error: `There must be ${HOLD_STAGE_COUNT} to ${MAX_HOLD_STAGES} segments` });
+    }
     if (!stages.flatMap((st) => [st.collect, st.release, st.collectRtp, st.releaseRtp, st.percent]).every(Number.isFinite)) {
       return void res.status(400).json({ error: "Every field must be a number" });
     }
