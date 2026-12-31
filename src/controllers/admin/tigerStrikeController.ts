@@ -7,6 +7,7 @@ import { VendorRtpConfig } from "../../models/VendorRtpConfig";
 import { vendorParam } from "../../routes/admin/rtpConfig";
 import { tigerStrikeMeta } from "../../games/TigerStrike/meta";
 import {
+  LASER_SHARE,
   TIGER_STRIKE_SPECIES,
   MAX_MULTIPLIER,
   MAX_RTP_PERCENT,
@@ -29,7 +30,7 @@ export async function getTigerStrikeConfig(req: Request, res: Response): Promise
   const vendorId = await vendorParam(req, res);
   if (vendorId === false) return;
   const custom = vendorId ? Boolean(await getVendorOwnTigerStrikeSettings(vendorId)) : false;
-  res.json({ ...(await loadTigerStrikeConfig(vendorId)), custom, limits: limits() });
+  res.json({ ...(await loadTigerStrikeConfig(vendorId)), custom, laserShare: LASER_SHARE, limits: limits() });
 }
 
 /** "Back to default" for a Vendor (?vendorId required): deletes its own Tiger Strike settings. */
@@ -42,7 +43,7 @@ export async function resetVendorTigerStrikeConfig(req: Request, res: Response):
   }
   await VendorRtpConfig.deleteOne({ vendorId, gameId: tigerStrikeMeta.id });
   invalidateTigerStrikeConfigCache();
-  res.json({ ...(await loadTigerStrikeConfig(null)), custom: false, limits: limits() });
+  res.json({ ...(await loadTigerStrikeConfig(null)), custom: false, laserShare: LASER_SHARE, limits: limits() });
 }
 
 export async function updateTigerStrikeConfig(req: Request, res: Response): Promise<void> {
@@ -89,7 +90,7 @@ export async function updateTigerStrikeConfig(req: Request, res: Response): Prom
   }
   invalidateTigerStrikeConfigCache();
 
-  res.json({ ...(await loadTigerStrikeConfig(vendorId)), custom: Boolean(vendorId), limits: limits() });
+  res.json({ ...(await loadTigerStrikeConfig(vendorId)), custom: Boolean(vendorId), laserShare: LASER_SHARE, limits: limits() });
 }
 
 type Range = "today" | "week" | "month" | "all";

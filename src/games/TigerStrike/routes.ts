@@ -2,14 +2,16 @@ import { Router, Request, Response, NextFunction } from "express";
 import { requireAuth } from "../../middleware/requireAuth";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { TigerStrikeSession, ITigerStrikeSession } from "../../models/TigerStrikeSession";
-import { BET_LEVELS, MAX_HITS_PER_BATCH, SESSION_TIMEOUT_MS } from "./config";
+import { BET_LEVELS, CLEARED_SHARE, MAX_HITS_PER_BATCH, SESSION_TIMEOUT_MS } from "./config";
 import { loadTigerStrikeConfig } from "./engine";
 import { playerVendorId, tokenUserId } from "../../services/vendorAccess";
 import { tigerStrikeMeta } from "./meta";
 import {
   closeSession,
+  fireLaser,
   getOwnActiveSession,
   HitInput,
+  laserState,
   processBatch,
   SessionError,
   startSession,
@@ -62,7 +64,8 @@ router.get(
       betLevels: BET_LEVELS,
       maxHitsPerBatch: MAX_HITS_PER_BATCH,
       sessionTimeoutMs: SESSION_TIMEOUT_MS,
-      species: config.species.map(({ id, name, multiplier }) => ({ id, name, multiplier })),
+      clearedShare: CLEARED_SHARE,
+      species: config.species.map(({ id, name, multiplier, special, clearsScreen }) => ({ id, name, multiplier, special, clearsScreen })),
     });
   })
 );
@@ -74,7 +77,7 @@ router.post(
   asyncHandler(
     handleSessionErrors(async (req, res) => {
       const session = await startSession(req.userId as string);
-      res.json({ ...sessionSummary(session), balance: session.startBalance });
+      res.json({ ...sessionSummary(session), balance: session.startBalance, laser: laserState(session) });
     })
   )
 );
@@ -94,13 +97,25 @@ router.post(
         res.status(400).json({ error: hitsError });
         return;
       }
-      const hits: HitInput[] = (req.body.hits as { speciesId: string; betAmount: unknown }[]).map((h) => ({
+      const hits: HitInput[] = (req.body.hits as { speciesId: string; betAmount: unknown; others?: string[] }[]).map((h) => ({
         speciesId: h.speciesId,
         betAmount: Number(h.betAmount),
+        others: h.others,
       }));
 
       const session = await getOwnActiveSession(req.params.sessionId, req.userId as string);
       res.json(await processBatch(session, hits));
+    })
+  )
+);
+
+/** The free laser shot, once enough hits have loaded it. */
+router.post(
+  "/session/:sessionId/laser",
+  requireAuth,
+  asyncHandler(
+    handleSessionErrors(async (req, res) => {
+      res.json(await fireLaser(await getOwnActiveSession(req.params.sessionId, req.userId as string)));
     })
   )
 );
