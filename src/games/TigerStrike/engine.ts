@@ -10,6 +10,10 @@ export interface ResolvedSpecies {
   name: string;
   multiplier: number;
   defaultMultiplier: number;
+  /** `multiplier` is the average prize; see drawPrizeFactor. */
+  special: boolean;
+  /** Catching it catches everything on screen (config.ts). */
+  clearsScreen: boolean;
 }
 
 export interface ResolvedTigerStrikeConfig {
@@ -63,6 +67,8 @@ export async function loadTigerStrikeConfig(vendorId: Types.ObjectId | string | 
       name: s.name,
       multiplier: overrides[s.id] ?? s.multiplier,
       defaultMultiplier: s.multiplier,
+      special: s.special ?? false,
+      clearsScreen: s.clearsScreen ?? false,
     })),
   };
 }
@@ -78,4 +84,24 @@ const KILL_ROLL_RESOLUTION = 1_000_000_000;
 export function rollKill(multiplier: number, rtpPercent: number): boolean {
   const killChance = Math.min(1, rtpPercent / 100 / multiplier);
   return secureRandomInt(KILL_ROLL_RESOLUTION) < killChance * KILL_ROLL_RESOLUTION;
+}
+
+/** Prize of a special creature or a laser shot, as a part of its average. The average of these is exactly 1. */
+const PRIZE_FACTORS: { factor: number; weight: number }[] = [
+  { factor: 0.5, weight: 30 },
+  { factor: 0.75, weight: 25 },
+  { factor: 1, weight: 20 },
+  { factor: 1.5, weight: 15 },
+  { factor: 2, weight: 7 },
+  { factor: 3.25, weight: 3 },
+];
+const PRIZE_WEIGHTS = PRIZE_FACTORS.reduce((sum, p) => sum + p.weight, 0);
+
+export function drawPrizeFactor(): number {
+  let at = secureRandomInt(PRIZE_WEIGHTS);
+  for (const { factor, weight } of PRIZE_FACTORS) {
+    if (at < weight) return factor;
+    at -= weight;
+  }
+  return 1;
 }

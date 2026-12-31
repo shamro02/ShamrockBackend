@@ -25,7 +25,23 @@ export interface TigerStrikeSpeciesDefault {
   id: string;
   name: string;
   multiplier: number;
+  /** Catching it sets off a blast that takes other creatures with it. `multiplier` is then the AVERAGE
+   * prize: each catch draws its own (engine.ts drawPrizeFactor). */
+  special?: boolean;
+  /** Catching it catches everything on screen: it pays its own multiplier plus CLEARED_SHARE of each of theirs. */
+  clearsScreen?: boolean;
 }
+
+/** The laser: a free shot, earned by hitting. This part of what hits pay back is saved for it instead (so
+ * the RTP stays the same), and after LASER_HITS hits one shot pays out what was saved, times a drawn factor. */
+export const LASER_SHARE = 0.07;
+export const LASER_HITS = 200;
+
+/** The part of its pay each creature adds to a clearsScreen catch. In full a whole screen is worth about
+ * 1,000x, which at the same RTP is only one catch in ~1,400 hits; like this it's 200-250x, one in ~320. */
+export const CLEARED_SHARE = 0.2;
+/** Most creatures a clearsScreen catch takes along (more than ever fit on the screen). */
+export const MAX_CLEARED = 120;
 
 /** Every species the frontend can spawn, with its default "×N" payout. Admins override the
  * multiplier per species (see models/TigerStrikeConfig.ts); adding a new creature to the game
@@ -33,7 +49,6 @@ export interface TigerStrikeSpeciesDefault {
 export const TIGER_STRIKE_SPECIES: TigerStrikeSpeciesDefault[] = [
   { id: "GoldenFish", name: "Golden Fish", multiplier: 2 },
   { id: "turtle", name: "Turtle", multiplier: 4 },
-  { id: "fish1", name: "Cube-Head Fish", multiplier: 5 },
   { id: "fish3", name: "Pufferfish", multiplier: 8 },
   { id: "fish4", name: "Spiky Blue Fish", multiplier: 10 },
   { id: "fish5", name: "Angelfish", multiplier: 12 },
@@ -43,7 +58,6 @@ export const TIGER_STRIKE_SPECIES: TigerStrikeSpeciesDefault[] = [
   { id: "fish9", name: "Small Green Fish", multiplier: 22 },
   { id: "fish10", name: "Goggle Dolphin", multiplier: 25 },
   { id: "fish11", name: "Ribbon Fin Fish", multiplier: 28 },
-  { id: "fish12", name: "Gold Ribbon Fish", multiplier: 30 },
   { id: "fish13", name: "Spotted Ribbon Fish", multiplier: 35 },
   { id: "fish14", name: "Manta Ray", multiplier: 40 },
   { id: "fish15", name: "Swirl Shark", multiplier: 45 },
@@ -52,15 +66,18 @@ export const TIGER_STRIKE_SPECIES: TigerStrikeSpeciesDefault[] = [
   { id: "fish22", name: "Hammerhead", multiplier: 60 },
   { id: "creature", name: "Rainbow Urchin", multiplier: 65 },
   { id: "shark", name: "Great White Shark", multiplier: 70 },
-  { id: "crab1", name: "Jeweled Crab", multiplier: 75 },
+  { id: "crab1", name: "Jeweled Crab", multiplier: 75, special: true },
   { id: "crab2", name: "Clockwork Crab", multiplier: 80 },
-  { id: "crab3", name: "Crab 3", multiplier: 85 },
+  { id: "crab3", name: "Bomb Crab", multiplier: 85, special: true },
   { id: "tiger2", name: "Orange Tiger", multiplier: 100 },
   { id: "tiger3", name: "Blue Tiger", multiplier: 110 },
   { id: "tiger1", name: "White Tiger", multiplier: 150 },
-  { id: "wheel", name: "Treasure Wheel", multiplier: 200 },
+  { id: "wheel", name: "Treasure Wheel", multiplier: 50, clearsScreen: true },
   // Special: catching it freezes every creature's movement for 10–15s (client-side effect only;
   // payout math is the same as any other creature).
   { id: "frozenIce", name: "Frozen Ice", multiplier: 20 },
   { id: "pot", name: "Treasure Chest", multiplier: 60 },
+  { id: "lightning", name: "Electric Fish", multiplier: 50, special: true },
+  { id: "whirlwind", name: "Whirlwind", multiplier: 60, special: true },
+  { id: "missile", name: "Missile", multiplier: 80, special: true },
 ];

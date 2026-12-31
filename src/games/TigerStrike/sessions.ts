@@ -2,8 +2,8 @@ import { Types } from "mongoose";
 import { User } from "../../models/User";
 import { TigerStrikeSession, TigerStrikeSessionCloseReason, ITigerStrikeSession } from "../../models/TigerStrikeSession";
 import { emitSpinEvent } from "../../realtime/eventBus";
-import { BET_LEVELS, SESSION_SWEEP_INTERVAL_MS, SESSION_TIMEOUT_MS } from "./config";
-import { getCachedTigerStrikeConfig, rollKill } from "./engine";
+import { BET_LEVELS, CLEARED_SHARE, LASER_HITS, LASER_SHARE, MAX_CLEARED, SESSION_SWEEP_INTERVAL_MS, SESSION_TIMEOUT_MS } from "./config";
+import { drawPrizeFactor, getCachedTigerStrikeConfig, rollKill } from "./engine";
 import { playerVendorId } from "../../services/vendorAccess";
 import { tigerStrikeMeta } from "./meta";
 import { recordRankTigerStrike } from "../../services/rankPoints";
@@ -12,6 +12,8 @@ import { holdAllowance, holdCommit, holdForPlayer, settleSpinWithHold } from "..
 export interface HitInput {
   speciesId: string;
   betAmount: number;
+  /** Hits on a clearsScreen creature: the ids of the other creatures on screen, one per creature. */
+  others?: string[];
 }
 
 /** Per hit, in the same order as the request. `rejected` = not charged (couldn't afford it). */
@@ -27,6 +29,20 @@ function roundCents(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
+function round4(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
+/** The laser as the game shows it. */
+export interface LaserState {
+  charge: number;
+  needed: number;
+}
+
+export function laserState(session: Pick<ITigerStrikeSession, "laserCharge"> | null): LaserState {
+  return { charge: Math.min(LASER_HITS, session?.laserCharge ?? 0), needed: LASER_HITS };
+}
+
 function isStale(session: ITigerStrikeSession): boolean {
   return Date.now() - session.lastActivityAt.getTime() > SESSION_TIMEOUT_MS;
 }
@@ -39,7 +55,24 @@ export async function startSession(userId: string): Promise<ITigerStrikeSession>
   const stillOpen = await TigerStrikeSession.find({ userId, status: "active" });
   await Promise.all(stillOpen.map((s) => closeSession(s, "replaced")));
 
-  return TigerStrikeSession.create({ userId, vendorId: await playerVendorId(userId), gameId: tigerStrikeMeta.id, startBalance: user.balance });
+  // what the player had saved up for the laser moves here; taking it empties the old visit, so it can't be
+  // taken twice
+  const last = await TigerStrikeSession.findOneAndUpdate(
+    { userId, laserFund: { $gt: 0 } },
+    { $set: { laserCharge: 0, laserFund: 0 } },
+    { sort: { startedAt: -1 } }
+  )
+    .select("laserCharge laserFund")
+    .lean();
+
+  return TigerStrikeSession.create({
+    userId,
+    vendorId: await playerVendorId(userId),
+    gameId: tigerStrikeMeta.id,
+    startBalance: user.balance,
+    laserCharge: last?.laserCharge ?? 0,
+    laserFund: last?.laserFund ?? 0,
+  });
 }
 
 /** Finalizes a session with the player's balance at that moment. No-op if already closed. */
@@ -75,6 +108,11 @@ export function validateHits(hits: unknown, maxHits: number): string | null {
     const h = hit as Record<string, unknown>;
     if (typeof h.speciesId !== "string") return "Each hit needs a speciesId";
     if (!BET_LEVELS.includes(Number(h.betAmount))) return `betAmount must be one of ${BET_LEVELS.join(", ")}`;
+    if (h.others !== undefined) {
+      if (!Array.isArray(h.others) || h.others.length > MAX_CLEARED || h.others.some((id) => typeof id !== "string")) {
+        return `others must be a list of at most ${MAX_CLEARED} species ids`;
+      }
+    }
   }
   return null;
 }
@@ -87,13 +125,13 @@ export function validateHits(hits: unknown, maxHits: number): string | null {
 export async function processBatch(
   session: ITigerStrikeSession,
   hits: HitInput[]
-): Promise<{ results: HitResult[]; balance: number }> {
+): Promise<{ results: HitResult[]; balance: number; laser: LaserState }> {
   const now = new Date();
 
   if (hits.length === 0) {
     await TigerStrikeSession.updateOne({ _id: session._id }, { $set: { lastActivityAt: now } });
     const user = await User.findById(session.userId).select("balance").lean();
-    return { results: [], balance: user?.balance ?? 0 };
+    return { results: [], balance: user?.balance ?? 0, laser: laserState(session) };
   }
 
   // The odds of the player's Vendor (its own Tiger Strike settings, or the shared ones).
@@ -115,6 +153,8 @@ export async function processBatch(
     let running = user.balance;
     let lowest = 0; // most negative the balance dips below its starting point mid-batch
     let delta = 0;
+    let laserHits = 0;
+    let laserSaved = 0;
 
     for (const hit of hits) {
       const species = speciesById.get(hit.speciesId);
@@ -122,11 +162,20 @@ export async function processBatch(
         results.push({ rejected: true });
         continue;
       }
-      const prize = roundCents(species.multiplier * hit.betAmount);
+      let prize = roundCents(species.multiplier * hit.betAmount * (species.special ? drawPrizeFactor() : 1));
+      let killMultiplier = species.multiplier;
+      if (species.clearsScreen) {
+        for (const id of hit.others ?? []) prize = roundCents(prize + roundCents((speciesById.get(id)?.multiplier ?? 0) * hit.betAmount * CLEARED_SHARE));
+        // The odds are for the whole prize, so the RTP is the same whatever is on screen, and whatever a
+        // client claims is there.
+        killMultiplier = prize / hit.betAmount;
+      }
       // a player losing back a reward plays at the recovery RTP, ahead of everything else
       const killRtp = hold.recovery ? hold.recovery.rtpPercent : hold.hold ? hold.hold.targetRtp : config.rtpPercent;
-      const killed = rollKill(species.multiplier, killRtp) && prize <= holdAllowance(hold, hit.betAmount);
+      const killed = rollKill(killMultiplier, killRtp * (1 - LASER_SHARE)) && prize <= holdAllowance(hold, hit.betAmount);
       const winAmount = killed ? prize : 0;
+      laserHits += 1;
+      laserSaved = round4(laserSaved + (hit.betAmount * killRtp * LASER_SHARE) / 100);
       holdCommit(hold, hit.betAmount, winAmount);
 
       delta = roundCents(delta - hit.betAmount);
@@ -143,7 +192,7 @@ export async function processBatch(
     }
 
     const accepted = Object.values(totals);
-    if (accepted.length === 0) return { results, balance: user.balance };
+    if (accepted.length === 0) return { results, balance: user.balance, laser: laserState(session) };
 
     // Guarded on the balance still covering the batch's lowest point, so a concurrent spend
     // elsewhere can never drive it negative. Rounded to cents in the same atomic step.
@@ -163,7 +212,7 @@ export async function processBatch(
       recordRankTigerStrike(session.userId, roundCents(wagered));
     }
 
-    const inc: Record<string, number> = { hits: 0, kills: 0, wagered: 0, won: 0 };
+    const inc: Record<string, number> = { hits: 0, kills: 0, wagered: 0, won: 0, laserCharge: laserHits, laserFund: laserSaved };
     for (const [id, t] of Object.entries(totals)) {
       inc.hits += t.hits;
       inc.kills += t.kills;
@@ -179,30 +228,85 @@ export async function processBatch(
       { $inc: inc, $set: { lastActivityAt: now } },
       { new: true }
     )
-      .select("hits wagered won")
+      .select("hits wagered won laserCharge")
       .lean();
+    emitVisit(session, user.username, visit ?? inc, updated.balance, now);
 
-    // Live Feed: one row per visit — every batch sends the visit's running totals (same sessionId),
-    // and the feed updates that row in place, so misses show too without flooding the feed.
-    emitSpinEvent({
-      kind: "tiger-strike",
-      sessionId: String(session._id),
-      shots: visit?.hits ?? inc.hits,
-      userId: String(session.userId),
-      username: user.username,
-      gameId: tigerStrikeMeta.id,
-      bet: visit?.wagered ?? inc.wagered,
-      winAmount: visit?.won ?? inc.won,
-      tier: null,
-      forced: false,
-      balanceAfter: updated.balance,
-      createdAt: now.toISOString(),
-    });
-
-    return { results, balance: updated.balance };
+    return { results, balance: updated.balance, laser: laserState(visit) };
   }
 
   throw new SessionError("Balance changed during play — please try again", 409);
+}
+
+/** Live Feed: one row per visit — every batch sends the visit's running totals (same sessionId),
+ * and the feed updates that row in place, so misses show too without flooding the feed. */
+function emitVisit(
+  session: ITigerStrikeSession,
+  username: string,
+  totals: { hits?: number; wagered?: number; won?: number },
+  balanceAfter: number,
+  now: Date
+): void {
+  emitSpinEvent({
+    kind: "tiger-strike",
+    sessionId: String(session._id),
+    shots: totals.hits ?? 0,
+    userId: String(session.userId),
+    username,
+    gameId: tigerStrikeMeta.id,
+    bet: totals.wagered ?? 0,
+    winAmount: totals.won ?? 0,
+    tier: null,
+    forced: false,
+    balanceAfter,
+    createdAt: now.toISOString(),
+  });
+}
+
+/**
+ * Fires the free laser shot: it pays the money saved from the player's hits, times a drawn factor. The
+ * game shows creatures being caught for that amount. What the house hold can't pay right now stays saved
+ * for the next one.
+ */
+export async function fireLaser(session: ITigerStrikeSession): Promise<{ winAmount: number; balance: number; laser: LaserState }> {
+  const now = new Date();
+  // emptied in one step, so two requests at the same time can't both fire
+  const loaded = await TigerStrikeSession.findOneAndUpdate(
+    { _id: session._id, status: "active", laserCharge: { $gte: LASER_HITS } },
+    { $set: { laserCharge: 0, laserFund: 0, lastActivityAt: now } }
+  )
+    .select("laserCharge laserFund")
+    .lean();
+  if (!loaded) throw new SessionError("The laser isn't ready yet", 400);
+
+  const prize = roundCents(loaded.laserFund * drawPrizeFactor());
+  let credited = 0;
+  try {
+    credited = roundCents(await settleSpinWithHold(String(session.userId), tigerStrikeMeta.id, 0, prize, false));
+  } catch (err) {
+    await TigerStrikeSession.updateOne({ _id: session._id }, { $inc: { laserCharge: loaded.laserCharge, laserFund: loaded.laserFund } });
+    throw err;
+  }
+
+  const user = await User.findOneAndUpdate(
+    { _id: session.userId },
+    [{ $set: { balance: { $round: [{ $add: ["$balance", credited] }, 2] } } }],
+    { new: true }
+  )
+    .select("balance username")
+    .lean();
+  if (!user) throw new SessionError("User not found", 404);
+
+  const visit = await TigerStrikeSession.findOneAndUpdate(
+    { _id: session._id },
+    { $inc: { won: credited, "species.laser.hits": 0, "species.laser.kills": 1, "species.laser.wagered": 0, "species.laser.won": credited, laserFund: round4(prize - credited) } },
+    { new: true }
+  )
+    .select("hits wagered won laserCharge")
+    .lean();
+  if (visit) emitVisit(session, user.username, visit, user.balance, now);
+
+  return { winAmount: credited, balance: user.balance, laser: laserState(visit) };
 }
 
 /** Closes sessions whose client stopped sending batches/heartbeats (tab closed, crash, offline). */

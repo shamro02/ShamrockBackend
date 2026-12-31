@@ -33,6 +33,10 @@ export interface ITigerStrikeSession extends Document {
   won: number;
   /** speciesId -> running totals for that creature within this session. */
   species: Record<string, TigerStrikeSpeciesTotals>;
+  /** The laser (games/TigerStrike/config.ts LASER_SHARE): hits counted toward the next free shot, and the
+   * money saved for it. Both move on to the player's next visit. */
+  laserCharge: number;
+  laserFund: number;
   lastActivityAt: Date;
   startedAt: Date;
   endedAt: Date | null;
@@ -51,6 +55,8 @@ const tigerStrikeSessionSchema = new Schema<ITigerStrikeSession>({
   wagered: { type: Number, required: true, default: 0 },
   won: { type: Number, required: true, default: 0 },
   species: { type: Schema.Types.Mixed, default: {} },
+  laserCharge: { type: Number, default: 0 },
+  laserFund: { type: Number, default: 0 },
   lastActivityAt: { type: Date, required: true, default: () => new Date() },
   startedAt: { type: Date, required: true, default: () => new Date(), index: true },
   endedAt: { type: Date, default: null },
