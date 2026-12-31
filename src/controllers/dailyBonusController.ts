@@ -4,7 +4,15 @@ import { BalanceAdjustment } from "../models/BalanceAdjustment";
 import { DailyBonusClaim } from "../models/DailyBonusClaim";
 import { recordRankDailyBonus } from "../services/rankPoints";
 import { emitBalanceEvent } from "../realtime/eventBus";
-import { DAILY_BONUS_BOX_COUNT, DAILY_BONUS_COOLDOWN_MS, dealDailyBonusBoard, nextDailyBonusAt, settleDailyBonusBoard } from "../services/dailyBonus";
+import {
+  DAILY_BONUS_BOX_COUNT,
+  DAILY_BONUS_COOLDOWN_MS,
+  dealDailyBonusBoard,
+  nextDailyBonusAt,
+  placePickOutcome,
+  rollPickOutcome,
+  settleDailyBonusBoard,
+} from "../services/dailyBonus";
 
 const BONUS_FIELDS =
   "+dailyBonusBoard +dailyBonusOpened +dailyBonusPending dailyBonusLastClaimAt dailyBonusLastOpenedAt dailyBonusClaimCount dailyBonusTotalWon balance username";
@@ -89,6 +97,11 @@ export async function pickDailyBonusBox(req: Request, res: Response): Promise<vo
     }
   }
 
+  // What this box holds is decided now, by the odds (services/dailyBonus.ts): the board is arranged so
+  // the opened box holds it.
+  const outcome = rollPickOutcome();
+  const placed = placePickOutcome(board, index, outcome.kind, opened);
+  board = placed.board;
   const box = board[index];
   // Every write below is conditional on the round being exactly as read here, so two picks sent at
   // once can't both count.
@@ -100,7 +113,7 @@ export async function pickDailyBonusBox(req: Request, res: Response): Promise<vo
   };
 
   if (box.kind === "retry") {
-    const updated = await User.updateOne(guard, { $push: { dailyBonusOpened: index } });
+    const updated = await User.updateOne(guard, { $set: { dailyBonusBoard: board }, $push: { dailyBonusOpened: index } });
     if (updated.modifiedCount !== 1) {
       res.status(409).json({ error: "Please try again" });
       return;
@@ -111,7 +124,7 @@ export async function pickDailyBonusBox(req: Request, res: Response): Promise<vo
 
   // The round ends here: settle the prize amounts (see settleDailyBonusBoard) and hold the result
   // until the player collects it.
-  const finalBoard = settleDailyBonusBoard(board, index);
+  const finalBoard = settleDailyBonusBoard(board, index, outcome.kind === "prize" ? outcome.amount : undefined);
   const pending: DailyBonusPending = {
     pickedIndex: index,
     kind: box.kind,
