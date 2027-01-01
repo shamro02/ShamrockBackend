@@ -1,4 +1,5 @@
 import { secureRandom } from "../../utils/rng";
+import { MORE_BONUS } from "../shared/holdDraw";
 import { createRoundEngine, type PlayedSpin } from "../shared/roundEngine";
 import {
   BET_LEVELS,
@@ -8,6 +9,7 @@ import {
   calculateSpinWin,
   celebrationTier,
   drawGrid,
+  drawTriggerGrid,
   forceLosingGrid,
   forcedLossChance,
   getVegasHitsRtpConfig,
@@ -36,6 +38,27 @@ function scorer(config: VegasHitsRtpConfig, bet: number) {
   return ({ grid, chili }: Landed) => calculateSpinWin(grid, paytable, config.wildRules, bet / LINE_COST, bet, chili);
 }
 
+/** The paid spin on `grid`, with its whole round if it starts one. */
+function outcomeOf(config: VegasHitsRtpConfig, score: ReturnType<typeof scorer>, grid: Grid) {
+  const base: Landed = { grid, chili: 1 };
+  const evaluation = score(base);
+  let plan: Landed[] | null = null;
+  let round = 0;
+  if (evaluation.triggeredFreeGames) {
+    // the first free spins carry the round's minimum; the ones a retrigger adds roll fresh
+    plan = planFreeGames(config, secureRandom).map(({ grid: g, chili }) => ({ grid: g, chili }));
+    let awarded = FREE_SPINS_PER_TRIGGER;
+    for (let i = 0; i < plan.length; i++) {
+      const e = score(plan[i]);
+      round += cents(e.finalWin);
+      const added = e.triggeredFreeGames ? Math.min(FREE_SPINS_PER_TRIGGER, MAX_TOTAL_FREE_SPINS - awarded) : 0;
+      awarded += added;
+      for (let k = 0; k < added; k++) plan.push({ grid: freshGrid(config), chili: pickChiliMultiplier() });
+    }
+  }
+  return { base, plan, win: cents(evaluation.finalWin + round) };
+}
+
 export const vegasHitsEngine = createRoundEngine({
   gameId: vegasHitsMeta.id,
   betLevels: BET_LEVELS,
@@ -51,26 +74,12 @@ export const vegasHitsEngine = createRoundEngine({
       };
       grid = forceLosingGrid(() => freshGrid(config), loses, grid);
     }
-    const base = { grid, chili: 1 };
-    const evaluation = score(base);
-    let plan: Landed[] | null = null;
-    let round = 0;
-    if (evaluation.triggeredFreeGames) {
-      // the first free spins carry the round's minimum; the ones a retrigger adds roll fresh
-      plan = planFreeGames(config, secureRandom).map(({ grid: g, chili }) => ({ grid: g, chili }));
-      let awarded = FREE_SPINS_PER_TRIGGER;
-      for (let i = 0; i < plan.length; i++) {
-        const e = score(plan[i]);
-        round += cents(e.finalWin);
-        const added = e.triggeredFreeGames ? Math.min(FREE_SPINS_PER_TRIGGER, MAX_TOTAL_FREE_SPINS - awarded) : 0;
-        awarded += added;
-        for (let k = 0; k < added; k++) plan.push({ grid: freshGrid(config), chili: pickChiliMultiplier() });
-      }
-    }
-    return { base, plan, win: cents(evaluation.finalWin + round) };
+    return outcomeOf(config, score, grid);
   },
   winOf: (o) => o.win,
   startsRound: (o) => o.plan !== null,
+  moreBonus: () => MORE_BONUS,
+  drawBonus: (config, bet) => outcomeOf(config, scorer(config, bet), drawTriggerGrid(config.tiers, config.reelStateConfig.centerRowChancePercent)),
   play(config, bet, { base, plan }): PlayedSpin[] {
     const score = scorer(config, bet);
     return [base, ...(plan ?? [])].map((landed) => {

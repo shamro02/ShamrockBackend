@@ -37,7 +37,8 @@ export interface DrawContext {
 }
 
 /**
- * More bonus rounds (agreed 2026-12-24, for Zeus vs Hades, Fortune Luck and Top Dollar): now and then
+ * More bonus rounds (agreed 2026-12-24 for Zeus vs Hades, Fortune Luck and Top Dollar; 2027-01-01
+ * for Sizzling 7s, Buffalo 777 and Vegas Hits): now and then
  * a losing spin becomes a real bonus round of the game instead, paying between `minX` and `maxX` × the
  * bet — about one losing spin in `releaseEvery` while the Game Hold releases, one in `holdEvery`
  * otherwise. Only when the pool can pay it (the spin's allowance), and never during a Player Reward
@@ -52,6 +53,8 @@ export interface MoreBonus {
 export const MORE_BONUS: MoreBonus = { releaseEvery: 12, holdEvery: 40, minX: 3, maxX: 20 };
 /** Draws tried to find a real bonus round for MoreBonus. */
 const MORE_BONUS_DRAWS = 1500;
+/** The same for a game that starts its round directly (drawBonus): every try is a round. */
+const DIRECT_BONUS_DRAWS = 200;
 
 /** While a hold is released, a share of the wins handed out can be the game's bonus. */
 export interface ReleaseBonus<R> {
@@ -136,9 +139,9 @@ export function drawSpin<R>(
   draw: () => R,
   winOf: (r: R) => number,
   loss: () => R,
-  opts: { isBonus?: (r: R) => boolean; releaseBonus?: ReleaseBonus<R>; moreBonus?: MoreBonus | null } = {}
+  opts: { isBonus?: (r: R) => boolean; releaseBonus?: ReleaseBonus<R>; moreBonus?: MoreBonus | null; drawBonus?: (cap: number) => R } = {}
 ): R {
-  const { isBonus, releaseBonus, moreBonus } = opts;
+  const { isBonus, releaseBonus, moreBonus, drawBonus } = opts;
   const { info, bet } = ctx;
   const s = statsOf(ctx);
   const allowance = spinAllowance(info, bet);
@@ -265,8 +268,14 @@ export function drawSpin<R>(
       const r = releaseBonus.make(cap);
       if (r && ok(winOf(r))) return { r, w: winOf(r) };
     }
-    for (let i = 0; i < MORE_BONUS_DRAWS; i++) {
-      const n = next();
+    for (let i = 0; i < (drawBonus ? DIRECT_BONUS_DRAWS : MORE_BONUS_DRAWS); i++) {
+      // drawBonus: for games whose rounds start too rarely to be found by drawing whole spins. Not
+      // noted in the stats: they measure the game's own win rate
+      let n: { r: R; w: number };
+      if (drawBonus) {
+        const r = drawBonus(cap);
+        n = { r, w: winOf(r) };
+      } else n = next();
       if (ok(n.w) && isBonus(n.r)) return n;
     }
     return null;

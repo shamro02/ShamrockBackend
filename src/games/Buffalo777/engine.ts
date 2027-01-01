@@ -1,5 +1,6 @@
 import { findDeliverableHit, getCurrentContributionPercent, isPoolGame } from "../../services/jackpot";
 import { betLevelOf } from "../shared/playEngine";
+import { MORE_BONUS } from "../shared/holdDraw";
 import { createRoundEngine, type PlayedSpin } from "../shared/roundEngine";
 import {
   BET_LEVELS,
@@ -65,6 +66,7 @@ export const buffalo777Engine = createRoundEngine({
   },
   winOf: (o) => o.win,
   startsRound: (o) => o.plan !== null,
+  moreBonus: ({ forceBonus }) => (forceBonus ? null : MORE_BONUS),
   loss(config, _bet, { forceBonus }) {
     const loss = tierOf(config, "loss") ?? { key: "loss", frequencyPercent: 100, payoutMultiplier: null };
     const coin = forceBonus ? tierOf(config, "coin") : undefined;

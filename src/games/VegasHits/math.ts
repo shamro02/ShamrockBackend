@@ -446,6 +446,19 @@ export function drawGrid(tiers: VegasHitsTierRow[], centerRowChancePercent: numb
   return grid;
 }
 
+/** A board with exactly BONUS_TRIGGER_COUNT BONUS symbols: the usual reels, with BONUS on that many of the
+ * cells they show. For the extra bonus rounds (shared/holdDraw.ts MoreBonus); server only. */
+export function drawTriggerGrid(tiers: VegasHitsTierRow[], centerRowChancePercent: number): Grid {
+  const others = tiers.filter((t) => t.key !== BONUS_SYMBOL);
+  const grid = drawGrid(others, centerRowChancePercent);
+  const cells = grid.flatMap((reel, r) => reel.flatMap((s, row) => (s === null ? [] : [[r, row]])));
+  for (let i = 0; i < BONUS_TRIGGER_COUNT; i++) {
+    const [[r, row]] = cells.splice(Math.floor(secureRandom() * cells.length), 1);
+    grid[r][row] = BONUS_SYMBOL;
+  }
+  return grid;
+}
+
 function symbolsOnLine(grid: Grid, line: readonly [number, number, number]): (VegasHitsSymbol | null)[] {
   return line.map((row, reel) => grid[reel][row]);
 }

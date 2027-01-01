@@ -74,6 +74,9 @@ export interface PlayEngine<C = any, O = any, P = any> {
   releaseBonus?(config: C, bet: number): ReleaseBonus<O>;
   /** Bonus rounds more often (games/shared/holdDraw.ts MoreBonus); null for this stake (e.g. a buy). */
   moreBonus?(options: P): MoreBonus | null;
+  /** An outcome that always starts the free-spins round, for moreBonus: needed when the game's own
+   * draws start one too rarely to find. It should pay at most `cap` (one that pays more is drawn again). */
+  drawBonus?(config: C, bet: number, options: P, cap: number): O;
   build(outcome: O, bet: number, config: C, options: P): BuiltSpin;
   /** A game whose rounds leave something for the player's next one (a Keno card's bonus): what this round
    * leaves, null for nothing. Kept by the server (models/PlayerCarry.ts) and given to `stake`. */

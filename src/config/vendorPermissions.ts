@@ -25,6 +25,9 @@ export const VENDOR_PERMISSION_KEYS = [
   "live_feed.view",
   // Jackpot Record: who of its own players won which jackpot (view only — not the Jackpot settings)
   "jackpot_records.view",
+  // Hold Report (view only — not the Game Hold settings): a Vendor its own, a distributor /
+  // sub-distributor the vendors under it. Only the Super Admin can give it
+  "hold_report.view",
   // Game control — Reward is Super Admin only now: never given to anyone (kept as a key so accounts
   // that still have it stored load without errors)
   "force_outcome.manage",
@@ -100,11 +103,12 @@ export const ACCOUNT_PERMISSION_KEYS: VendorPermission[] = VENDOR_PERMISSION_KEY
 /** Never given to anyone — Super Admin only. */
 export const ADMIN_ONLY_PERMISSION_KEYS: VendorPermission[] = ["force_outcome.manage"];
 /** Only the Super Admin may tick these for an account — a distributor / sub-distributor never sees
- * or changes them: viewing passwords, Earnings, Announcements and the site-wide settings. Never ticked by default. */
+ * or changes them: viewing passwords, Earnings, the Hold Report, Announcements and the site-wide settings. Never ticked by default. */
 export const ADMIN_GRANT_ONLY_KEYS: VendorPermission[] = [
   "players.view_password",
   "accounts.view_password",
   "earnings.view",
+  "hold_report.view",
   "announcements.manage",
   "player_rewards.manage",
   ...SITE_PERMISSION_KEYS,
@@ -127,6 +131,7 @@ export const PARTNER_ALLOWED_KEYS: VendorPermission[] = [
   "transactions.view",
   "live_feed.view",
   "jackpot_records.view",
+  "hold_report.view",
   ...ACCOUNT_PERMISSION_KEYS,
 ];
 
