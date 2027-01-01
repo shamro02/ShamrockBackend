@@ -61,6 +61,13 @@ export function createApp(): Express {
 
   app.get("/health", (_req, res) => res.json({ status: "ok" }));
 
+  // API answers are live data (balances, players…): no browser, proxy or CDN may keep a copy and
+  // hand it out later — a stale balance once undid a Vendor's deposit on the player's screen.
+  app.use("/api", (_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  });
+
   app.use("/api/auth", authRoutes);
   app.use("/api/users", userRoutes);
   app.use("/api/games", gameRoutes);

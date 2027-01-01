@@ -3,7 +3,7 @@ import { Request, Response } from "express";
 import { Types } from "mongoose";
 import bcrypt from "bcryptjs";
 import { User } from "../../models/User";
-import { permissionsFor } from "../../config/vendorPermissions";
+import { PARTNER_ON_BY_DEFAULT_KEYS, permissionsFor } from "../../config/vendorPermissions";
 import { encryptPassword } from "../../utils/passwordVault";
 import { PartnerRole, Staff } from "../../middleware/requireStaff";
 import {
@@ -190,8 +190,9 @@ export async function createPartner(req: Request, res: Response): Promise<void> 
     return void noAccess(res);
   }
 
-  // anything a sub-distributor may hold; passwords / Earnings only when the Super Admin gives them
-  const perms = permissionsFor(permissions, role, staff.role === "admin");
+  // anything a sub-distributor may hold; Earnings only when the Super Admin gives it. View passwords
+  // (of its own accounts) starts ON — a distributor can't tick or untick it, only the Super Admin can.
+  const perms = permissionsFor(permissions, role, staff.role === "admin", PARTNER_ON_BY_DEFAULT_KEYS);
   if (!perms) return void res.status(400).json({ error: "Unknown permission" });
 
   const name = checkFullName(fullName);

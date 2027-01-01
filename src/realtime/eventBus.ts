@@ -124,6 +124,21 @@ export function emitStaffBalanceEvent(payload: StaffBalanceEvent): void {
   eventBus.emit("staffBalance", payload);
 }
 
+/** A distributor's / sub-distributor's / vendor's password changed (its own Profile) or was saved at
+ * its login — sent to the Super Admin and the account directly above it (feedController.streamEvents),
+ * whose lists re-fetch it. No password in it. */
+export interface StaffAccountEvent {
+  accountId: string;
+  /** The account directly above (null: the admin is above it). */
+  parentId: string | null;
+  role: "distributor" | "sub_distributor" | "vendor";
+  change: "password";
+}
+
+export function emitStaffAccountEvent(payload: StaffAccountEvent): void {
+  eventBus.emit("staffAccount", payload);
+}
+
 export function emitPresenceEvent(payload: PresenceEvent): void {
   eventBus.emit("presence", payload);
 }

@@ -10,6 +10,7 @@ import { startJackpotScheduler } from "./services/jackpot";
 import { backfillSpinVendors } from "./services/vendorBackfill";
 import { migrateFishGameToTigerStrike } from "./services/tigerStrikeRename";
 import { closeOpenVisits } from "./services/gameVisits";
+import { migrateViewPasswordsDefault } from "./services/staffPasswords";
 import { backfillStartingBalances, backfillTransactions, migrateJackpotRecordsPermission, migrateTransactionsPermission } from "./services/transactions";
 
 async function main() {
@@ -32,6 +33,8 @@ async function main() {
   migrateTransactionsPermission().catch((err) => console.error("[transactions permission] failed", err));
   // Jackpot Record: existing vendors / distributors get the new view permission — once
   migrateJackpotRecordsPermission().catch((err) => console.error("[jackpot records permission] failed", err));
+  // View passwords (of their own accounts) on for the distributors / sub-distributors already there — once
+  migrateViewPasswordsDefault().catch((err) => console.error("[view passwords] failed", err));
   const app = createApp();
   // the games' odds, fitted before the first spin (some take seconds: never while players wait)
   await warmConfigs(playEngines);

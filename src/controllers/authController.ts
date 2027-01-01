@@ -8,6 +8,7 @@ import { signToken } from "../utils/jwt";
 import { emitSessionEvent } from "../realtime/eventBus";
 import { touchActivity } from "../services/playerIdle";
 import { checkCaptcha } from "../services/captcha";
+import { savePasswordAtLogin } from "../services/staffPasswords";
 import { env } from "../config/env";
 
 function publicUser(user: {
@@ -59,12 +60,23 @@ async function syncAdminRole(user: IUser): Promise<IUser> {
  * (or by the Super Admin under a chosen Vendor) from the dashboard — see admin/usersController.ts.
  */
 
+/**
+ * The staff login forms and the roles each lets in (frontEnd admin/vendorPath.ts):
+ * /admin → the Super Admin, /distributors-hub → distributors and sub-distributors, /vendor → vendors.
+ */
+const STAFF_PORTAL_ROLES: Record<string, readonly string[]> = {
+  admin: ["admin"],
+  distributors: ["distributor", "sub_distributor"],
+  vendor: ["vendor"],
+};
+
 /** Accepts either an email or a username as the login identifier (admin-generated accounts have no email). */
 export async function login(req: Request, res: Response): Promise<void> {
   const { identifier, password } = req.body ?? {};
-  // Which login form this is: "staff" = /dashboard (Super Admin, distributors, sub-distributors,
-  // vendors); anything else = the players' one (home page, Android app).
-  const staffForm = req.body?.portal === "staff";
+  // Which login form this is: one of the staff ones (STAFF_PORTAL_ROLES); anything else = the
+  // players' one (home page, Android app).
+  const portal = typeof req.body?.portal === "string" ? req.body.portal : "";
+  const portalRoles = Object.prototype.hasOwnProperty.call(STAFF_PORTAL_ROLES, portal) ? STAFF_PORTAL_ROLES[portal] : null;
 
   if (typeof identifier !== "string" || typeof password !== "string") {
     res.status(400).json({ error: "identifier and password are required" });
@@ -91,9 +103,10 @@ export async function login(req: Request, res: Response): Promise<void> {
   }
 
   await syncAdminRole(user);
-  // Each form only lets its own accounts in. The same answer as a wrong password, so neither form
-  // tells what kind of account a username is.
-  if (isStaffRole(user.role) !== staffForm) {
+  // Each form only lets its own accounts in (a staff form: only its roles; the players' form: no
+  // staff). The same answer as a wrong password, so no form tells what kind of account a username is.
+  // ("staff": the old single staff form, /dashboard — gone, so it lets nobody in)
+  if (portal === "staff" || (portalRoles ? !portalRoles.includes(user.role) : isStaffRole(user.role))) {
     res.status(401).json({ error: "Invalid credentials" });
     return;
   }
@@ -116,6 +129,9 @@ export async function login(req: Request, res: Response): Promise<void> {
     }
     await User.updateOne({ _id: user._id }, { $set: { idleLocked: false } });
   }
+  // an account from before passwords were stored: its password is saved now (viewable by the
+  // account above it from then on) — never blocks the login
+  await savePasswordAtLogin(user, password).catch((err) => console.error("[staff passwords] saving at login failed", err));
   // a fresh login starts a fresh idle clock (services/playerIdle.ts) — every role
   await touchActivity(user._id, null, true);
 

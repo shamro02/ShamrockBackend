@@ -130,9 +130,16 @@ export const PARTNER_ALLOWED_KEYS: VendorPermission[] = [
   ...ACCOUNT_PERMISSION_KEYS,
 ];
 
+/** Super-Admin-only keys a new distributor / sub-distributor still gets ON from the start (whoever
+ * creates it): View passwords — of the accounts directly under it only (canManage / seesVendorPassword).
+ * Only the Super Admin can switch it off again. */
+export const PARTNER_ON_BY_DEFAULT_KEYS: VendorPermission[] = ["accounts.view_password"];
+
 /** What a new distributor / sub-distributor starts with: everything on its list except what only
- * the Super Admin may grant. The parent can untick any of it. */
-export const DEFAULT_PARTNER_PERMISSIONS: VendorPermission[] = PARTNER_ALLOWED_KEYS.filter((k) => !ADMIN_GRANT_ONLY_KEYS.includes(k));
+ * the Super Admin may grant (but PARTNER_ON_BY_DEFAULT_KEYS). The parent can untick what it may give. */
+export const DEFAULT_PARTNER_PERMISSIONS: VendorPermission[] = PARTNER_ALLOWED_KEYS.filter(
+  (k) => !ADMIN_GRANT_ONLY_KEYS.includes(k) || PARTNER_ON_BY_DEFAULT_KEYS.includes(k)
+);
 
 export type AccountRole = "distributor" | "sub_distributor" | "vendor";
 export const allowedKeysFor = (role: AccountRole): VendorPermission[] => (role === "vendor" ? VENDOR_ALLOWED_KEYS : PARTNER_ALLOWED_KEYS);

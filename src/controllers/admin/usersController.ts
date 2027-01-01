@@ -83,9 +83,10 @@ export async function listUsers(req: Request, res: Response): Promise<void> {
   // Admin: every player · distributor / sub-distributor: the players under it · a vendor: its own.
   // Optionally one vendor's (?vendorId=) — only a vendor within the caller's view.
   const vendorFilter = (await byVendorFilter(req.staff!, req.query.vendorId)) ?? {};
-  // ?q= — part of the username (case ignored)
+  // ?q= — part of the username or of the nickname (case ignored)
   const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 64) : "";
-  const search = q ? { username: { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" } } : {};
+  const qRegex = { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" };
+  const search = q ? { $or: [{ username: qRegex }, { fullName: qRegex }] } : {};
   // ?online=online|offline — who is connected right now
   const onlineWanted = req.query.online === "online" || req.query.online === "offline" ? String(req.query.online) : null;
   const onlineIds = onlineWanted ? listOnlineUserIds().filter((id) => Types.ObjectId.isValid(id)).map((id) => new Types.ObjectId(id)) : [];

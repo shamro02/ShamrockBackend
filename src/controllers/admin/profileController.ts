@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import { User } from "../../models/User";
 import { encryptPassword } from "../../utils/passwordVault";
 import { emitVendorEvent } from "../../realtime/eventBus";
+import { announceStaffPassword } from "../../services/staffPasswords";
 
 /** Same rule as when a Vendor is created (vendorsController). */
 const PASSWORD_MIN_LENGTH = 8;
@@ -32,7 +33,7 @@ export async function changeOwnPassword(req: Request, res: Response): Promise<vo
     res.status(400).json({ error: "The passwords don't match" });
     return;
   }
-  const user = await User.findById(req.userId).select("role passwordHash passwordEncrypted");
+  const user = await User.findById(req.userId).select("role parentId passwordHash passwordEncrypted");
   if (!user || !isStaffRole(user.role)) {
     res.status(403).json({ error: "Dashboard access required" });
     return;
@@ -45,6 +46,8 @@ export async function changeOwnPassword(req: Request, res: Response): Promise<vo
   user.passwordEncrypted = encryptPassword(password);
   await user.save();
   if (user.role === "vendor") emitVendorEvent({ vendorId: String(user._id), change: "password" });
+  // the Super Admin's and the parent's lists show the new one at once (no password in the event)
+  announceStaffPassword(user);
   res.json({ ok: true });
 }
 
