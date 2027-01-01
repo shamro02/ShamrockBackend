@@ -94,7 +94,9 @@ router.use("/withdrawals", withdrawalsRoutes);
 router.get("/jackpot-records", requireAccess("jackpot_records.view"), asyncHandler(listJackpotRecords));
 // Game Hold: per game, normal play or collect-up-to-max / pay-back-down-to-min — Super Admin only
 router.use("/game-hold", requireAdminStaff, gameHoldRoutes);
-router.use("/hold-report", requireAdminStaff, holdReportRoutes);
+// Hold Report (view only): the Super Admin, or an account the Super Admin gave "hold_report.view" —
+// only its own vendor(s), checked in the route
+router.use("/hold-report", requireAccess("hold_report.view"), holdReportRoutes);
 // Vendor Reward: house hold pool → benchmark pool, for a vendor's players to win — Super Admin only
 router.use("/vendor-rewards", requireAdminStaff, vendorRewardsRoutes);
 // Announcements: a Vendor manages its own (messages to its own players); the Super Admin views them

@@ -67,6 +67,8 @@ import milkyMoolahRoutes from "../games/MilkyMoolah/routes";
 import { milkyMoolahMeta } from "../games/MilkyMoolah/meta";
 import luckShamrockRoutes from "../games/LuckShamrock/routes";
 import { luckShamrockMeta } from "../games/LuckShamrock/meta";
+import lucky777Routes from "../games/Lucky777/routes";
+import { lucky777Meta } from "../games/Lucky777/meta";
 import tigerStrikeRoutes from "../games/TigerStrike/routes";
 import { tigerStrikeMeta } from "../games/TigerStrike/meta";
 import { holdForPlayer } from "../services/houseHold";
@@ -103,6 +105,7 @@ const games = [
   { meta: hot7Meta, router: hot7Routes },
   { meta: milkyMoolahMeta, router: milkyMoolahRoutes },
   { meta: luckShamrockMeta, router: luckShamrockRoutes },
+  { meta: lucky777Meta, router: lucky777Routes },
   { meta: tigerStrikeMeta, router: tigerStrikeRoutes },
 ];
 

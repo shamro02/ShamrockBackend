@@ -35,6 +35,7 @@ export const SERVER_RTP_CONFIG_GAMES = new Set([
   "hot-7",
   "milky-moolah",
   "luck-shamrock",
+  "lucky-777",
   "ultimate-keno",
   "keno",
 ]);

@@ -5,10 +5,13 @@ import { User } from "../../models/User";
 import { SpinHistory } from "../../models/SpinHistory";
 import { BalanceAdjustment } from "../../models/BalanceAdjustment";
 import { HoldCycleLog } from "../../models/HoldCycleLog";
+import { vendorInScope } from "../../middleware/requireStaff";
 import { HOLD_STAGE_COUNT, cycleOf, holdPool, holdRulesOf, holdTargetRtp, houseHoldPool, phaseProgress, vendorHold } from "../../services/houseHold";
 
 /**
- * Dashboard → Hold Report (Super Admin only). Everything from the real records for one Vendor:
+ * Dashboard → Hold Report (the Super Admin: every Vendor; an account given "hold_report.view": a
+ * Vendor only itself, a distributor / sub-distributor only the Vendors under it). Everything from the
+ * real records for one Vendor:
  *  - its benchmark pool and house hold pool now, and where its Game Hold cycle is (segment,
  *    collect / release, progress);
  *  - every finished collect / release phase (models/HoldCycleLog.ts) and their totals per segment;
@@ -53,8 +56,14 @@ function customRange(q: Record<string, unknown>): { start: Date; end: Date } | n
 router.get(
   "/",
   asyncHandler(async (req, res) => {
-    const vendors = await User.find({ role: "vendor", deletedAt: null }).select("username").sort({ username: 1 }).lean();
-    const options = [...vendors.map((v) => ({ vendorKey: String(v._id), vendor: v.username })), { vendorKey: NO_VENDOR, vendor: "No vendor" }];
+    const staff = req.staff!;
+    const vendors = (await User.find({ role: "vendor", deletedAt: null }).select("username").sort({ username: 1 }).lean()).filter((v) => vendorInScope(staff, v._id));
+    // only the vendors this account may see; anything else asked for falls back to the first of them
+    const options = [
+      ...vendors.map((v) => ({ vendorKey: String(v._id), vendor: v.username })),
+      ...(staff.role === "admin" ? [{ vendorKey: NO_VENDOR, vendor: "No vendor" }] : []),
+    ];
+    if (!options.length) return void res.status(404).json({ error: "There are no vendors under your account yet." });
     const vendorKey = typeof req.query.vendor === "string" && options.some((o) => o.vendorKey === req.query.vendor) ? req.query.vendor : options[0].vendorKey;
     const range = typeof req.query.range === "string" && req.query.range in RANGES ? req.query.range : "today";
     const custom = customRange(req.query as Record<string, unknown>);
