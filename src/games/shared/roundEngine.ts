@@ -25,6 +25,8 @@ export interface RoundEngineSpec<C, O, P> {
   startsRound?(outcome: O): boolean;
   /** Bonus rounds more often (holdDraw.ts MoreBonus); null for this stake. */
   moreBonus?(options: P): MoreBonus | null;
+  /** An outcome that always starts the round, for moreBonus (playEngine.ts). */
+  drawBonus?(config: C, bet: number, options: P, cap: number): O;
   /** A sure loss; without it one is found by drawing. */
   loss?(config: C, bet: number, options: P): O;
   /** The spins one after the other: the paid one, then the round's. */
@@ -46,6 +48,7 @@ export function createRoundEngine<C, O, P = unknown>(spec: RoundEngineSpec<C, O,
     maxWin: spec.winOf,
     isBonus: spec.startsRound,
     moreBonus: spec.moreBonus,
+    drawBonus: spec.drawBonus,
     carry: spec.carry,
     loss(config, bet, options) {
       if (spec.loss) return spec.loss(config, bet, options);

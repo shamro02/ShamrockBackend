@@ -647,3 +647,16 @@ export function drawGrid(tiers: SizzlingTierRow[], totalWeight: number, rng: () 
   for (let reel = 0; reel < 3; reel++) grid.push(rng() < 0.5 ? [null, pick(), null] : [pick(), null, pick()]);
   return grid;
 }
+
+/** A board with exactly BONUS_TRIGGER_COUNT BONUS symbols: the usual reels, with BONUS on that many of the
+ * cells they show. For the extra bonus rounds (shared/holdDraw.ts MoreBonus); server only. */
+export function drawTriggerGrid(tiers: SizzlingTierRow[], rng: () => number): Grid {
+  const others = tiers.filter((t) => t.key !== BONUS_SYMBOL);
+  const grid = drawGrid(others, others.reduce((sum, t) => sum + t.frequencyPercent, 0), rng);
+  const cells = grid.flatMap((reel, r) => reel.flatMap((s, row) => (s === null ? [] : [[r, row]])));
+  for (let i = 0; i < BONUS_TRIGGER_COUNT; i++) {
+    const [[r, row]] = cells.splice(Math.floor(rng() * cells.length), 1);
+    grid[r][row] = BONUS_SYMBOL;
+  }
+  return grid;
+}
